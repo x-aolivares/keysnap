@@ -755,6 +755,11 @@ pub fn run() {
                 eprintln!("Error registrando atajos: {e}");
             }
 
+            // Ensure capture window starts hidden
+            if let Some(win) = handle.get_webview_window("capture") {
+                let _ = win.hide();
+            }
+
             // Start minimized if launched by autostart
             let args: Vec<String> = std::env::args().collect();
             if args.iter().any(|a| a == "--minimized") {
