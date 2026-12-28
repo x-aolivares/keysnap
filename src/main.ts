@@ -133,6 +133,7 @@ async function saveConfig(cfg: Config): Promise<void> {
 }
 
 // ---------- capture window ----------
+
 async function renderCapture() {
   const app = document.getElementById("app")!;
   document.body.style.background = "transparent";
@@ -142,15 +143,16 @@ async function renderCapture() {
       <div class="capture">
         <div class="capture-top">
           <div class="capture-title"><span class="logo" style="width:18px;height:18px;font-size:9px;border-radius:5px">K</span> KeySnap <span class="pill" id="capStatus">listo</span></div>
-          <div style="font-size:11px;color:var(--muted)" id="micLabel">Mic: ${escapeHtml(cfg.micDeviceLabel || "Predeterminado del sistema")}</div>
+          <div style="font-size:11px;color:var(--muted)" id="micLabel">Mic: ${escapeHtml((cfg as any).micDeviceLabel || "Predeterminado del sistema")}</div>
         </div>
         <div class="capture-body">
           <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
             <button class="btn primary" id="btnRecord">● Grabar</button>
-            <button class="btn" id="btnStopRec" disabled>■ Detener y transcribir</button>
-            <span style="font-size:12px;color:var(--muted)" id="recHint">Graba tu voz, transcribe localmente y pega donde quieras.</span>
+            <button class="btn" id="btnStopRec" disabled>■ Detener</button>
+            <span style="font-size:12px;color:var(--muted)" id="recHint">Doble Alt para iniciar/detener. Auto-pega al finalizar.</span>
           </div>
-          <textarea id="captureInput" class="capture-input" placeholder="Habla y transcribe aquí… o escribe/pega texto manualmente."></textarea>
+          <textarea id="captureInput" class="capture-input" placeholder="Aquí aparecerá lo que digas… también puedes editar manualmente."></textarea>
+          <div id="interimText" style="margin-top:8px;min-height:18px;font-size:12px;color:#6a8f86;font-style:italic"></div>
         </div>
         <div class="capture-foot">
           <div class="capture-hint">
@@ -170,319 +172,202 @@ async function renderCapture() {
   const input = document.getElementById("captureInput") as HTMLTextAreaElement;
   const statusEl = document.getElementById("capStatus") as HTMLElement;
   const recHint = document.getElementById("recHint") as HTMLElement;
+  const interimText = document.getElementById("interimText") as HTMLElement;
   const btnRecord = document.getElementById("btnRecord") as HTMLButtonElement;
   const btnStop = document.getElementById("btnStopRec") as HTMLButtonElement;
   input.focus();
 
-  let mediaStream: MediaStream | null = null;
-  let audioCtx: AudioContext | null = null;
-  let processor: ScriptProcessorNode | null = null;
-  let sourceNode: MediaStreamAudioSourceNode | null = null;
-  let chunks: Float32Array[] = [];
-  let recording = false;
-  let sampleRate = 16000;
+  // --- core de transcripción (tomado del HTML que funciona) ---
+  const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
   let recognition: any = null;
-  let webSpeechFinal = "";
+  let listening = false;
+  let manualStop = false;
+  let sessionText = "";
 
-  function beep(freq=880, dur=0.08) {
+  function beep(kind: "start" | "stop" | "ok") {
     try {
       const Ctx = (window.AudioContext || (window as any).webkitAudioContext);
+      if (!Ctx) return;
       const ctx = new Ctx();
       const o = ctx.createOscillator();
       const g = ctx.createGain();
-      o.type = "sine"; o.frequency.value = freq;
-      g.gain.value = 0.04;
-      o.connect(g); g.connect(ctx.destination);
+      o.type = "sine";
+      o.frequency.value = kind === "start" ? 660 : kind === "ok" ? 520 : 360;
+      g.gain.value = 0.0001;
+      o.connect(g);
+      g.connect(ctx.destination);
       const now = ctx.currentTime;
-      o.start(now); o.stop(now + dur);
-      setTimeout(() => { try { ctx.close(); } catch {} }, 500);
+      g.gain.exponentialRampToValueAtTime(0.06, now + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+      o.start(now);
+      o.stop(now + 0.13);
+      setTimeout(() => { try { ctx.close(); } catch {} }, 400);
     } catch {}
   }
 
-  function setStatus(text: string, busy=false) {
+  function setStatus(text: string, on: boolean) {
     statusEl.textContent = text;
-    statusEl.style.background = busy ? "#fdeceb" : "";
-    statusEl.style.color = busy ? "#a33" : "";
+    statusEl.style.background = on ? "#fdeceb" : "";
+    statusEl.style.color = on ? "#a33" : "";
+  }
+
+  function getLang() {
+    return (cfg as any).language || "es-ES";
+  }
+
+  function ensureSupported() {
+    if (!SpeechRecognition) {
+      setStatus("No compatible", false);
+      btnRecord.disabled = true;
+      interimText.textContent = "Este WebView no soporta reconocimiento de voz.";
+      return false;
+    }
+    return true;
+  }
+
+  function appendFinal(text: string) {
+    let clean = (text || "").trim();
+    if (!clean) return;
+    clean = clean.replace(/\s+([,.;:!?])/g, "$1");
+    const needsSpace = input.value && !/\s$/.test(input.value) && !/^\n/.test(clean);
+    input.value += (needsSpace ? " " : "") + clean;
+    sessionText += (sessionText && needsSpace ? " " : "") + clean;
+    input.scrollTop = input.scrollHeight;
+  }
+
+  function buildRecognition() {
+    const r = new SpeechRecognition();
+    r.lang = getLang();
+    r.continuous = true;
+    r.interimResults = true;
+    r.maxAlternatives = 1;
+
+    r.onstart = function () {
+      listening = true;
+      btnRecord.disabled = true;
+      btnStop.disabled = false;
+      setStatus("Escuchando...", true);
+      recHint.textContent = "Escuchando… habla ahora. Doble Alt para detener.";
+      interimText.textContent = "";
+      beep("start");
+    };
+
+    r.onresult = function (event: any) {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i];
+        const transcript = result[0].transcript;
+        if (result.isFinal) {
+          appendFinal(transcript);
+        } else {
+          interim += transcript;
+        }
+      }
+      interimText.textContent = interim ? ("Escuchando: " + interim) : "";
+    };
+
+    r.onerror = function (event: any) {
+      console.warn("Speech error:", event.error);
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setStatus("Permiso denegado", false);
+        interimText.textContent = "Permite el acceso al micrófono y vuelve a intentar.";
+        manualStop = true;
+      } else if (event.error === "no-speech") {
+        interimText.textContent = "No se detectó voz. Sigue escuchando...";
+      } else if (event.error === "audio-capture") {
+        setStatus("Sin micrófono", false);
+        interimText.textContent = "No se detectó un micrófono. Conéctalo y vuelve a intentar.";
+        manualStop = true;
+      } else if (event.error === "network") {
+        setStatus("Error de red", false);
+        interimText.textContent = "Problema de red con el servicio de reconocimiento.";
+      } else if (event.error !== "aborted") {
+        interimText.textContent = "Error: " + event.error;
+      }
+    };
+
+    r.onend = function () {
+      const wasManual = manualStop;
+      listening = false;
+      btnRecord.disabled = false;
+      btnStop.disabled = true;
+      if (!wasManual) {
+        // Algunos navegadores cortan la sesión; reiniciamos si el usuario no la detuvo.
+        try {
+          setStatus("Reconectando...", true);
+          recognition = buildRecognition();
+          recognition.start();
+          return;
+        } catch (e) { /* caer a listo */ }
+      }
+      finalizeSession();
+      setStatus("Listo", false);
+      recHint.textContent = "Doble Alt para iniciar/detener. Auto-pega al finalizar.";
+      interimText.textContent = "";
+      beep("stop");
+    };
+
+    return r;
+  }
+
+  async function finalizeSession() {
+    const text = sessionText.trim();
+    sessionText = "";
+    if (!text) {
+      if (isTauri()) { try { await tauriInvoke("set_recording_state", { value: false }); } catch {} }
+      return;
+    }
+    setStatus("Pegando...", false);
+    recHint.textContent = "Texto reconocido. Pegando...";
+    try {
+      if (isTauri()) {
+        await tauriInvoke("submit_capture", { text, mode: "pasted" });
+        input.value = "";
+        try { await tauriInvoke("set_recording_state", { value: false }); } catch {}
+        try { await getCurrentWindow().hide(); } catch {}
+      } else {
+        await addHistory(text, "pasted", "Navegador (preview)");
+        input.value = "";
+        toast("Guardado (preview)");
+      }
+    } catch (e) {
+      console.error(e);
+      try { await addHistory(text, "copied", "Error al pegar"); } catch {}
+      if (isTauri()) { try { await tauriInvoke("set_recording_state", { value: false }); } catch {} }
+      toast("Texto guardado en historial (no se pudo pegar)");
+    }
+  }
+
+  function start() {
+    if (!ensureSupported() || listening) return;
+    manualStop = false;
+    sessionText = "";
+    input.value = "";
+    try {
+      recognition = buildRecognition();
+      recognition.start();
+    } catch (e) {
+      console.error(e);
+      setStatus("Error al iniciar", false);
+      interimText.textContent = "No se pudo iniciar: " + String(e);
+    }
+  }
+
+  function stop() {
+    if (!listening) return;
+    manualStop = true;
+    try { recognition && recognition.stop(); } catch (e) {}
   }
 
   const closeWindow = async () => {
-    try { if (recording) await stopRecording(false); } catch {}
-    if (isTauri()) {
-      try { await getCurrentWindow().hide(); return; } catch { /* noop */ }
-    }
+    try { if (listening) { manualStop = true; recognition && recognition.stop(); } } catch {}
+    if (isTauri()) { try { await tauriInvoke("set_recording_state", { value: false }); } catch {} }
+    if (isTauri()) { try { await getCurrentWindow().hide(); } catch {} }
   };
 
-  function encodeWav(samples: Float32Array, rate: number): ArrayBuffer {
-    const targetRate = 16000;
-    let resampled: Float32Array;
-    if (rate === targetRate) {
-      resampled = samples;
-    } else {
-      const ratio = rate / targetRate;
-      const newLen = Math.round(samples.length / ratio);
-      resampled = new Float32Array(newLen);
-      for (let i = 0; i < newLen; i++) {
-        const idx = i * ratio;
-        const lo = Math.floor(idx);
-        const hi = Math.min(lo + 1, samples.length - 1);
-        const t = idx - lo;
-        resampled[i] = samples[lo] * (1 - t) + samples[hi] * t;
-      }
-    }
-    const buffer = new ArrayBuffer(44 + resampled.length * 2);
-    const view = new DataView(buffer);
-    const writeStr = (off: number, str: string) => { for (let i=0;i<str.length;i++) view.setUint8(off+i, str.charCodeAt(i)); };
-    writeStr(0, "RIFF");
-    view.setUint32(4, 36 + resampled.length * 2, true);
-    writeStr(8, "WAVE");
-    writeStr(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, targetRate, true);
-    view.setUint32(28, targetRate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, "data");
-    view.setUint32(40, resampled.length * 2, true);
-    let offset = 44;
-    for (let i = 0; i < resampled.length; i++, offset += 2) {
-      let sv = Math.max(-1, Math.min(1, resampled[i]));
-      view.setInt16(offset, sv < 0 ? sv * 0x8000 : sv * 0x7FFF, true);
-    }
-    return buffer;
-  }
-
-  function arrayBufferToBase64(buffer: ArrayBuffer): string {
-    const bytes = new Uint8Array(buffer);
-    let binary = "";
-    const chunk = 0x8000;
-    for (let i = 0; i < bytes.length; i += chunk) {
-      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-    }
-    return btoa(binary);
-  }
-
-  async function startRecording() {
-    if (recording) return;
-    const engine = (cfg as any).engine || "webspeech";
-
-    if (engine === "webspeech") {
-      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (!SR) {
-        setStatus("no soportado");
-        recHint.textContent = "Web Speech no está disponible en este WebView. Cambia el motor a SAPI en Ajustes.";
-        return;
-      }
-      webSpeechFinal = "";
-      recognition = new SR();
-      recognition.lang = cfg.language || "es-ES";
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      let sessionFinal = "";
-      recognition.onresult = (event: any) => {
-        let interim = "";
-        let finalText = "";
-        for (let i = 0; i < event.results.length; i++) {
-          const r = event.results[i];
-          if (r.isFinal) finalText += r[0].transcript;
-          else interim += r[0].transcript;
-        }
-        webSpeechFinal = (sessionFinal + " " + finalText).trim();
-        const display = (webSpeechFinal + (interim ? " " + interim : "")).trim();
-        input.value = display;
-      };
-      recognition.onerror = (event: any) => {
-        console.error("speech error", event.error);
-        if (event.error === "no-speech") {
-          // silence/no speech - we'll restart in onend if still recording
-          recHint.textContent = "Silencio detectado, sigo escuchando...";
-          return;
-        }
-        if (event.error === "aborted") return; // expected on manual stop
-        if (event.error === "audio-capture") { recHint.textContent = "No se detectó micrófono."; setStatus("error mic"); }
-        else if (event.error === "not-allowed") { recHint.textContent = "Permiso de micrófono denegado."; setStatus("sin permiso"); }
-        else { recHint.textContent = "Error de reconocimiento: " + event.error; }
-      };
-      recognition.onend = async () => {
-        if (!recording) return;
-        // ended unexpectedly (silence/timeout) but user hasn't stopped -> restart
-        sessionFinal = (webSpeechFinal || input.value || "").trim();
-        try {
-          if (recognition) {
-            // create a fresh recognizer session to keep listening
-            const SR2 = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-            const rec2 = new SR2();
-            rec2.lang = cfg.language || "es-ES";
-            rec2.continuous = true;
-            rec2.interimResults = true;
-            rec2.onresult = recognition.onresult;
-            rec2.onerror = recognition.onerror;
-            rec2.onend = recognition.onend;
-            recognition = rec2;
-            rec2.start();
-            setStatus("grabando...", true);
-            recHint.textContent = "Escuchando… habla ahora.";
-            return;
-          }
-        } catch (e) {
-          console.error("restart failed", e);
-        }
-        // if restart failed, finalize
-        recording = false;
-        btnRecord.disabled = false;
-        btnStop.disabled = true;
-        beep(660, 0.07);
-        const text = (webSpeechFinal || input.value).trim();
-        if (text) {
-          input.value = text;
-          setStatus("pegando...");
-          recHint.textContent = "Texto reconocido. Pegando...";
-          await submit("pasted");
-        } else {
-          setStatus("sin resultado");
-          recHint.textContent = "No se reconoció texto.";
-        }
-      };
-      try {
-        recognition.start();
-        recording = true;
-        btnRecord.disabled = true;
-        btnStop.disabled = false;
-        setStatus("grabando...", true);
-        recHint.textContent = "Escuchando… habla ahora.";
-        beep(880, 0.09);
-      } catch (e) {
-        console.error(e);
-        setStatus("error");
-        recHint.textContent = "No se pudo iniciar reconocimiento de voz.";
-      }
-      return;
-    }
-
-    // SAPI/WAV path (local, offline, usa mic seleccionado)
-    try {
-      const constraints: MediaStreamConstraints = {
-        audio: cfg.micDeviceId ? { deviceId: { exact: cfg.micDeviceId } } : true
-      };
-      mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
-      audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
-      sampleRate = audioCtx.sampleRate;
-      sourceNode = audioCtx.createMediaStreamSource(mediaStream);
-      processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      chunks = [];
-      processor.onaudioprocess = (e) => {
-        if (!recording) return;
-        chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-      };
-      sourceNode.connect(processor);
-      processor.connect(audioCtx.destination);
-      recording = true;
-      btnRecord.disabled = true;
-      btnStop.disabled = false;
-      setStatus("grabando...", true);
-      recHint.textContent = "Escuchando… habla ahora.";
-      beep(880, 0.09);
-    } catch (e) {
-      console.error(e);
-      setStatus("error de micrófono");
-      recHint.textContent = "No se pudo acceder al micrófono. Revisa permisos y el dispositivo seleccionado.";
-      toast("No se pudo abrir el micrófono");
-    }
-  }
-
-  async function stopRecording(transcribe: boolean) {
-    if (!recording) return;
-    const engine = (cfg as any).engine || "webspeech";
-
-    if (engine === "webspeech" && recognition) {
-      recording = false;
-      btnRecord.disabled = false;
-      btnStop.disabled = true;
-      const rec = recognition;
-      recognition = null;
-      if (!transcribe) {
-        try { rec.abort(); } catch {}
-        setStatus("listo"); recHint.textContent = "Grabación cancelada."; beep(440,0.06); return;
-      }
-      beep(660, 0.07);
-      try { rec.stop(); } catch {}
-      // esperar a que llegue el resultado final
-      await new Promise(r => setTimeout(r, 600));
-      const text = (webSpeechFinal || input.value).trim();
-      if (text) {
-        input.value = text;
-        setStatus("pegando...");
-        recHint.textContent = "Texto reconocido. Pegando...";
-        await submit("pasted");
-      } else {
-        setStatus("sin resultado");
-        recHint.textContent = "No se reconoció texto.";
-        beep(220, 0.08);
-      }
-      return;
-    }
-
-    // SAPI/WAV path
-    recording = false;
-    btnRecord.disabled = false;
-    btnStop.disabled = true;
-    try { processor?.disconnect(); } catch {}
-    try { sourceNode?.disconnect(); } catch {}
-    try { mediaStream?.getTracks().forEach(t => t.stop()); } catch {}
-    const ctx = audioCtx;
-    audioCtx = null; processor = null; sourceNode = null; mediaStream = null;
-    if (ctx) try { await ctx.close(); } catch {}
-
-    if (!transcribe) { setStatus("listo"); recHint.textContent = "Grabación cancelada."; beep(440,0.06); return; }
-
-    const total = chunks.reduce((a, c) => a + c.length, 0);
-    const merged = new Float32Array(total);
-    let off = 0;
-    for (const c of chunks) { merged.set(c, off); off += c.length; }
-    chunks = [];
-    if (total < sampleRate * 0.3) {
-      setStatus("muy corto");
-      recHint.textContent = "La grabación fue muy corta.";
-      return;
-    }
-
-    setStatus("transcribiendo...");
-    recHint.textContent = "Convirtiendo audio a texto con el motor local de Windows…";
-    beep(660, 0.07);
-    try {
-      const wav = encodeWav(merged, sampleRate);
-      const b64 = arrayBufferToBase64(wav);
-      if (isTauri()) {
-        const text = await tauriInvoke<string>("transcribe_wav_base64", { wavBase64: b64, language: cfg.language || "es-ES" });
-        if (text && text.trim()) {
-          input.value = (input.value.trim() ? input.value.trimEnd() + " " : "") + text.trim();
-          setStatus("pegando...");
-          recHint.textContent = "Texto reconocido. Pegando...";
-          await submit("pasted");
-          return;
-        } else {
-          setStatus("sin resultado");
-          recHint.textContent = "No se reconoció texto.";
-        }
-      } else {
-        setStatus("preview");
-        recHint.textContent = "Preview web: la transcripción local funciona en la app de escritorio (Tauri).";
-        input.value = (input.value.trim() ? input.value.trimEnd() + " " : "") + "[audio capturado - transcripción disponible en la app de escritorio]";
-      }
-    } catch (e: any) {
-      console.error(e);
-      setStatus("error");
-      recHint.textContent = String(e?.message || e || "Error al transcribir");
-      beep(220, 0.12);
-      if (isTauri()) { try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {} }
-      toast("Error al transcribir");
-    }
-  }
-
   const submit = async (mode: "pasted" | "copied") => {
-    const text = input.value;
-    if (!text.trim()) { if (isTauri()) { try { await tauriInvoke("set_recording_state", { value: false }); } catch {} } await closeWindow(); return; }
+    const text = input.value.trim();
+    if (!text) { await closeWindow(); return; }
     if (isTauri()) {
       try {
         await tauriInvoke("submit_capture", { text, mode });
@@ -492,18 +377,17 @@ async function renderCapture() {
         return;
       } catch (e) {
         console.error(e);
-        toast("No se pudo pegar. Texto copiado al historial.");
+        toast("No se pudo pegar. Texto guardado.");
       }
     }
     await addHistory(text, mode, "Navegador (preview)");
     input.value = "";
-    try { if (isTauri()) await tauriInvoke("set_recording_state", { value: false }); } catch {}
-    toast(mode === "pasted" ? "Captura guardada (preview)" : "Copiado (preview)");
+    toast(mode === "pasted" ? "Guardado (preview)" : "Copiado (preview)");
     await closeWindow();
   };
 
-  btnRecord.addEventListener("click", () => startRecording());
-  btnStop.addEventListener("click", () => stopRecording(true));
+  btnRecord.addEventListener("click", () => { if (listening) stop(); else start(); });
+  btnStop.addEventListener("click", () => stop());
   document.getElementById("btnPaste")!.addEventListener("click", () => submit("pasted"));
   document.getElementById("btnCopy")!.addEventListener("click", () => submit("copied"));
 
@@ -512,32 +396,26 @@ async function renderCapture() {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); await submit("pasted"); }
   });
 
+  // Integración desktop: eventos desde Rust (doble Alt)
   if (isTauri()) {
     try {
       const win = getCurrentWindow();
       await win.onFocusChanged(({ payload: focused }) => { if (focused) { input.focus(); } });
       await listen("start-recording", async () => {
-        if (!recording) {
-          input.value = "";
-          await startRecording();
-        }
+        if (!listening) start();
       });
       await listen("stop-recording", async () => {
-        if (recording) {
-          await stopRecording(true);
-        }
-        try { await tauriInvoke("set_recording_state", { value: false }); } catch {}
+        if (listening) stop();
+        else { if (input.value.trim()) await submit("pasted"); }
       });
     } catch { /* noop */ }
   }
 
-  // If opened directly and auto-record is desired, allow query param
   const params = new URLSearchParams(location.search);
   if (params.get("autorecord") === "1") {
-    setTimeout(() => { void startRecording(); }, 300);
+    setTimeout(() => { start(); }, 300);
   }
 }
-
 
 // ---------- dashboard ----------
 let currentView: View = "home";
