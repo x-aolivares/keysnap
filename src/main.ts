@@ -279,6 +279,7 @@ async function renderCapture() {
       recognition.lang = cfg.language || "es-ES";
       recognition.continuous = true;
       recognition.interimResults = true;
+      let sessionFinal = "";
       recognition.onresult = (event: any) => {
         let interim = "";
         let finalText = "";
@@ -287,18 +288,47 @@ async function renderCapture() {
           if (r.isFinal) finalText += r[0].transcript;
           else interim += r[0].transcript;
         }
-        webSpeechFinal = finalText;
-        input.value = (finalText + (interim ? (finalText ? " " : "") + interim : "")).trim();
+        webSpeechFinal = (sessionFinal + " " + finalText).trim();
+        const display = (webSpeechFinal + (interim ? " " + interim : "")).trim();
+        input.value = display;
       };
       recognition.onerror = (event: any) => {
         console.error("speech error", event.error);
-        if (event.error === "no-speech") recHint.textContent = "No se detectó voz. Intenta de nuevo.";
-        else if (event.error === "audio-capture") { recHint.textContent = "No se detectó micrófono."; setStatus("error mic"); }
+        if (event.error === "no-speech") {
+          // silence/no speech - we'll restart in onend if still recording
+          recHint.textContent = "Silencio detectado, sigo escuchando...";
+          return;
+        }
+        if (event.error === "aborted") return; // expected on manual stop
+        if (event.error === "audio-capture") { recHint.textContent = "No se detectó micrófono."; setStatus("error mic"); }
         else if (event.error === "not-allowed") { recHint.textContent = "Permiso de micrófono denegado."; setStatus("sin permiso"); }
-        else recHint.textContent = "Error de reconocimiento: " + event.error;
+        else { recHint.textContent = "Error de reconocimiento: " + event.error; }
       };
       recognition.onend = async () => {
         if (!recording) return;
+        // ended unexpectedly (silence/timeout) but user hasn't stopped -> restart
+        sessionFinal = (webSpeechFinal || input.value || "").trim();
+        try {
+          if (recognition) {
+            // create a fresh recognizer session to keep listening
+            const SR2 = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+            const rec2 = new SR2();
+            rec2.lang = cfg.language || "es-ES";
+            rec2.continuous = true;
+            rec2.interimResults = true;
+            rec2.onresult = recognition.onresult;
+            rec2.onerror = recognition.onerror;
+            rec2.onend = recognition.onend;
+            recognition = rec2;
+            rec2.start();
+            setStatus("grabando...", true);
+            recHint.textContent = "Escuchando… habla ahora.";
+            return;
+          }
+        } catch (e) {
+          console.error("restart failed", e);
+        }
+        // if restart failed, finalize
         recording = false;
         btnRecord.disabled = false;
         btnStop.disabled = true;
@@ -312,7 +342,6 @@ async function renderCapture() {
         } else {
           setStatus("sin resultado");
           recHint.textContent = "No se reconoció texto.";
-          // no mostrar ventana en flujo hotkey
         }
       };
       try {
@@ -377,10 +406,19 @@ async function renderCapture() {
         setStatus("listo"); recHint.textContent = "Grabación cancelada."; beep(440,0.06); return;
       }
       beep(660, 0.07);
-      try { rec.stop(); } catch {
-        const text = (webSpeechFinal || input.value).trim();
-        if (text) { input.value = text; setStatus("pegando..."); await submit("pasted"); }
-        else { setStatus("sin resultado"); recHint.textContent = "No se reconoció texto."; }
+      try { rec.stop(); } catch {}
+      // esperar a que llegue el resultado final
+      await new Promise(r => setTimeout(r, 600));
+      const text = (webSpeechFinal || input.value).trim();
+      if (text) {
+        input.value = text;
+        setStatus("pegando...");
+        recHint.textContent = "Texto reconocido. Pegando...";
+        await submit("pasted");
+      } else {
+        setStatus("sin resultado");
+        recHint.textContent = "No se reconoció texto.";
+        beep(220, 0.08);
       }
       return;
     }
