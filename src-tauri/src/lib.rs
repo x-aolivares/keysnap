@@ -469,6 +469,20 @@ Write-Output ('__KEYSNAP_OK__:' + $sb.ToString())
 }
 
 #[tauri::command]
+fn suspend_shortcuts(app: AppHandle) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    gs.unregister_all().map_err(|e| e.to_string())?;
+    DOUBLE_ALT_ENABLED.store(false, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+fn resume_shortcuts(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let config = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    register_shortcuts(&app, &config)
+}
+
+#[tauri::command]
 fn paste_last(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let last = {
         let items = state.history.lock().map_err(|_| "No se pudo bloquear historial".to_string())?;
@@ -749,7 +763,9 @@ pub fn run() {
             submit_capture,
             copy_to_clipboard,
             paste_last,
-            transcribe_wav_base64
+            transcribe_wav_base64,
+            suspend_shortcuts,
+            resume_shortcuts
         ])
         .run(tauri::generate_context!())
         .expect("error al ejecutar KeySnap");

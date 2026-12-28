@@ -726,7 +726,8 @@ async function renderSettings() {
     const input = document.getElementById(inputId) as HTMLInputElement;
     const btn = document.getElementById(btnId) as HTMLButtonElement;
     if (!input || !btn) return;
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", async () => {
+      if (isTauri()) { try { await tauriInvoke("suspend_shortcuts"); } catch {} }
       input.value = "Presiona teclas...";
       btn.textContent = "Escuchando...";
       let lastTapKey = "";
@@ -786,10 +787,11 @@ async function renderSettings() {
         input.value = `${modName} (pulsa otra vez para doble ${modName.toLowerCase()}, o combina con otra tecla)...`;
       };
 
-      const cleanup = () => {
+      const cleanup = async () => {
         window.removeEventListener("keydown", onKeyDown, true);
         window.removeEventListener("keyup", onKeyUp, true);
         btn.textContent = "Capturar";
+        if (isTauri()) { try { await tauriInvoke("resume_shortcuts"); } catch {} }
       };
       window.addEventListener("keydown", onKeyDown, true);
       window.addEventListener("keyup", onKeyUp, true);
