@@ -17,6 +17,9 @@ type Config = {
   retentionDays: number;
   autostart: boolean;
   theme: "light" | "dark" | "system";
+  language: string;
+  micDeviceId: string;
+  micDeviceLabel: string;
 };
 
 const DEFAULT_CONFIG: Config = {
@@ -25,6 +28,9 @@ const DEFAULT_CONFIG: Config = {
   retentionDays: 7,
   autostart: false,
   theme: "light",
+  language: "es-ES",
+  micDeviceId: "",
+  micDeviceLabel: "",
 };
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -127,21 +133,27 @@ async function saveConfig(cfg: Config): Promise<void> {
 async function renderCapture() {
   const app = document.getElementById("app")!;
   document.body.style.background = "transparent";
+  const cfg = await getConfig();
   app.innerHTML = `
     <div class="capture-shell">
       <div class="capture">
         <div class="capture-top">
-          <div class="capture-title"><span class="logo" style="width:18px;height:18px;font-size:9px;border-radius:5px">K</span> Captura rápida <span class="pill">listo para pegar</span></div>
-          <div style="font-size:11px;color:var(--muted)">Perfil: <strong style="color:#555">General</strong></div>
+          <div class="capture-title"><span class="logo" style="width:18px;height:18px;font-size:9px;border-radius:5px">K</span> KeySnap <span class="pill" id="capStatus">listo</span></div>
+          <div style="font-size:11px;color:var(--muted)" id="micLabel">Mic: ${escapeHtml(cfg.micDeviceLabel || "Predeterminado del sistema")}</div>
         </div>
         <div class="capture-body">
-          <textarea id="captureInput" class="capture-input" placeholder="Escribe o pega texto aquí… se pegará en la app activa." autofocus></textarea>
+          <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px;flex-wrap:wrap">
+            <button class="btn primary" id="btnRecord">● Grabar</button>
+            <button class="btn" id="btnStopRec" disabled>■ Detener y transcribir</button>
+            <span style="font-size:12px;color:var(--muted)" id="recHint">Graba tu voz, transcribe localmente y pega donde quieras.</span>
+          </div>
+          <textarea id="captureInput" class="capture-input" placeholder="Habla y transcribe aquí… o escribe/pega texto manualmente."></textarea>
         </div>
         <div class="capture-foot">
           <div class="capture-hint">
             <span><span class="kbd">Enter</span> pegar</span>
             <span><span class="kbd">Shift+Enter</span> salto de línea</span>
-            <span><span class="kbd">Esc</span> cancelar</span>
+            <span><span class="kbd">Esc</span> cerrar</span>
           </div>
           <div class="capture-actions">
             <button class="small-btn" id="btnCopy">Copiar</button>
@@ -153,14 +165,168 @@ async function renderCapture() {
   `;
 
   const input = document.getElementById("captureInput") as HTMLTextAreaElement;
+  const statusEl = document.getElementById("capStatus") as HTMLElement;
+  const recHint = document.getElementById("recHint") as HTMLElement;
+  const btnRecord = document.getElementById("btnRecord") as HTMLButtonElement;
+  const btnStop = document.getElementById("btnStopRec") as HTMLButtonElement;
   input.focus();
 
+  let mediaStream: MediaStream | null = null;
+  let audioCtx: AudioContext | null = null;
+  let processor: ScriptProcessorNode | null = null;
+  let sourceNode: MediaStreamAudioSourceNode | null = null;
+  let chunks: Float32Array[] = [];
+  let recording = false;
+  let sampleRate = 16000;
+
+  function setStatus(text: string, busy=false) {
+    statusEl.textContent = text;
+    statusEl.style.background = busy ? "#fdeceb" : "";
+    statusEl.style.color = busy ? "#a33" : "";
+  }
+
   const closeWindow = async () => {
+    try { if (recording) await stopRecording(false); } catch {}
     if (isTauri()) {
-      try { await getCurrentWindow().hide(); input.value = ""; return; } catch { /* noop */ }
+      try { await getCurrentWindow().hide(); return; } catch { /* noop */ }
     }
-    input.value = "";
   };
+
+  function encodeWav(samples: Float32Array, rate: number): ArrayBuffer {
+    const targetRate = 16000;
+    let resampled: Float32Array;
+    if (rate === targetRate) {
+      resampled = samples;
+    } else {
+      const ratio = rate / targetRate;
+      const newLen = Math.round(samples.length / ratio);
+      resampled = new Float32Array(newLen);
+      for (let i = 0; i < newLen; i++) {
+        const idx = i * ratio;
+        const lo = Math.floor(idx);
+        const hi = Math.min(lo + 1, samples.length - 1);
+        const t = idx - lo;
+        resampled[i] = samples[lo] * (1 - t) + samples[hi] * t;
+      }
+    }
+    const buffer = new ArrayBuffer(44 + resampled.length * 2);
+    const view = new DataView(buffer);
+    const writeStr = (off: number, str: string) => { for (let i=0;i<str.length;i++) view.setUint8(off+i, str.charCodeAt(i)); };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + resampled.length * 2, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, resampled.length * 2, true);
+    let offset = 44;
+    for (let i = 0; i < resampled.length; i++, offset += 2) {
+      let sv = Math.max(-1, Math.min(1, resampled[i]));
+      view.setInt16(offset, sv < 0 ? sv * 0x8000 : sv * 0x7FFF, true);
+    }
+    return buffer;
+  }
+
+  function arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(binary);
+  }
+
+  async function startRecording() {
+    if (recording) return;
+    try {
+      const constraints: MediaStreamConstraints = {
+        audio: cfg.micDeviceId ? { deviceId: { exact: cfg.micDeviceId } } : true
+      };
+      mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+      audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+      sampleRate = audioCtx.sampleRate;
+      sourceNode = audioCtx.createMediaStreamSource(mediaStream);
+      processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      chunks = [];
+      processor.onaudioprocess = (e) => {
+        if (!recording) return;
+        chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+      sourceNode.connect(processor);
+      processor.connect(audioCtx.destination);
+      recording = true;
+      btnRecord.disabled = true;
+      btnStop.disabled = false;
+      setStatus("grabando...", true);
+      recHint.textContent = "Escuchando… habla ahora.";
+    } catch (e) {
+      console.error(e);
+      setStatus("error de micrófono");
+      recHint.textContent = "No se pudo acceder al micrófono. Revisa permisos y el dispositivo seleccionado.";
+      toast("No se pudo abrir el micrófono");
+    }
+  }
+
+  async function stopRecording(transcribe: boolean) {
+    if (!recording) return;
+    recording = false;
+    btnRecord.disabled = false;
+    btnStop.disabled = true;
+    try { processor?.disconnect(); } catch {}
+    try { sourceNode?.disconnect(); } catch {}
+    try { mediaStream?.getTracks().forEach(t => t.stop()); } catch {}
+    const ctx = audioCtx;
+    audioCtx = null; processor = null; sourceNode = null; mediaStream = null;
+    if (ctx) try { await ctx.close(); } catch {}
+
+    if (!transcribe) { setStatus("listo"); recHint.textContent = "Grabación cancelada."; return; }
+
+    const total = chunks.reduce((a, c) => a + c.length, 0);
+    const merged = new Float32Array(total);
+    let off = 0;
+    for (const c of chunks) { merged.set(c, off); off += c.length; }
+    chunks = [];
+    if (total < sampleRate * 0.3) {
+      setStatus("muy corto");
+      recHint.textContent = "La grabación fue muy corta.";
+      return;
+    }
+
+    setStatus("transcribiendo...");
+    recHint.textContent = "Convirtiendo audio a texto con el motor local de Windows…";
+    try {
+      const wav = encodeWav(merged, sampleRate);
+      const b64 = arrayBufferToBase64(wav);
+      if (isTauri()) {
+        const text = await tauriInvoke<string>("transcribe_wav_base64", { wavBase64: b64, language: cfg.language || "es-ES" });
+        if (text && text.trim()) {
+          input.value = (input.value.trim() ? input.value.trimEnd() + " " : "") + text.trim();
+          setStatus("listo");
+          recHint.textContent = "Texto reconocido. Puedes editarlo y pegarlo.";
+          input.focus();
+        } else {
+          setStatus("sin resultado");
+          recHint.textContent = "No se reconoció texto.";
+        }
+      } else {
+        setStatus("preview");
+        recHint.textContent = "Preview web: la transcripción local funciona en la app de escritorio (Tauri).";
+        input.value = (input.value.trim() ? input.value.trimEnd() + " " : "") + "[audio capturado - transcripción disponible en la app de escritorio]";
+      }
+    } catch (e: any) {
+      console.error(e);
+      setStatus("error");
+      recHint.textContent = String(e?.message || e || "Error al transcribir");
+      toast("Error al transcribir");
+    }
+  }
 
   const submit = async (mode: "pasted" | "copied") => {
     const text = input.value;
@@ -182,6 +348,8 @@ async function renderCapture() {
     await closeWindow();
   };
 
+  btnRecord.addEventListener("click", () => startRecording());
+  btnStop.addEventListener("click", () => stopRecording(true));
   document.getElementById("btnPaste")!.addEventListener("click", () => submit("pasted"));
   document.getElementById("btnCopy")!.addEventListener("click", () => submit("copied"));
 
@@ -190,14 +358,14 @@ async function renderCapture() {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); await submit("pasted"); }
   });
 
-  // When window is shown again, focus input
   if (isTauri()) {
     try {
       const win = getCurrentWindow();
-      await win.onFocusChanged(({ payload: focused }) => { if (focused) { input.focus(); input.select(); } });
+      await win.onFocusChanged(({ payload: focused }) => { if (focused) { input.focus(); } });
     } catch { /* noop */ }
   }
 }
+
 
 // ---------- dashboard ----------
 let currentView: View = "home";
@@ -264,7 +432,7 @@ function renderHome() {
     <div class="topbar">
       <div>
         <h2>Inicio</h2>
-        <p>Captura, transforma y pega texto donde esté tu cursor.</p>
+        <p>Dictado por voz local: selecciona tu micrófono, habla y pega el texto en la app activa.</p>
       </div>
       <button class="btn primary" id="btnOpenCapture">Abrir captura</button>
     </div>
@@ -272,14 +440,14 @@ function renderHome() {
     <div class="cards">
       <div class="card"><div class="k">Capturas hoy</div><div class="v">${todayCount}</div><div class="s">en este equipo</div></div>
       <div class="card"><div class="k">En historial</div><div class="v">${total}</div><div class="s">Retención: ${configCache.retentionDays} días</div></div>
-      <div class="card"><div class="k">Pipeline</div><div class="v">MVP 1</div><div class="s">Passthrough (transformaciones en MVP 2)</div></div>
+      <div class="card"><div class="k">Motor</div><div class="v">Windows</div><div class="s">Reconocimiento nativo local (SAPI)</div></div>
     </div>
 
     <div class="panel">
       <div class="panel-h"><div><h3>Atajos</h3><p>Funcionan aunque la ventana esté minimizada en la bandeja.</p></div></div>
       <div class="panel-b">
         <div class="hotkey-row">
-          <div><div class="hk-name">Abrir captura rápida</div><div class="hk-desc">Abre el overlay para escribir o pegar texto y procesarlo.</div></div>
+          <div><div class="hk-name">Abrir captura / dictado</div><div class="hk-desc">Abre el overlay para grabar voz (micrófono) o escribir/pegar texto.</div></div>
           <div class="kbd">${escapeHtml(configCache.hotkey)}</div>
         </div>
         <div class="hotkey-row">
@@ -293,7 +461,7 @@ function renderHome() {
       </div>
     </div>
 
-    <div class="note"><strong>Nota de privacidad:</strong> KeySnap no usa red, no usa modelos de IA y no envía datos. El historial y la configuración se guardan localmente en tu equipo. Licencia MIT.</div>
+    <div class="note"><strong>Privacidad:</strong> KeySnap no usa red ni nube. El audio se transcribe con el motor nativo de Windows instalado en tu equipo y no se envía a ningún servicio. Historial y configuración quedan locales. Licencia MIT.</div>
   `);
 
   document.getElementById("btnOpenCapture")?.addEventListener("click", async () => {
@@ -427,7 +595,22 @@ function renderReplacements() {
   `);
 }
 
-function renderSettings() {
+async function getAudioInputs(): Promise<MediaDeviceInfo[]> {
+  try {
+    // request permission so labels are visible
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    stream.getTracks().forEach(t => t.stop());
+  } catch { /* may fail if no permission; still try enumerate */ }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter(d => d.kind === "audioinput");
+  } catch {
+    return [];
+  }
+}
+
+async function renderSettings() {
+  const mics = await getAudioInputs();
   renderShell(`
     <div class="topbar">
       <div><h2>Ajustes</h2><p>Configuración local de KeySnap.</p></div>
@@ -435,11 +618,38 @@ function renderSettings() {
     </div>
 
     <div class="panel">
-      <div class="panel-h"><div><h3>General</h3><p>Comportamiento básico de la aplicación.</p></div></div>
+      <div class="panel-h"><div><h3>Micrófono y voz</h3><p>Selecciona la fuente de entrada y el idioma de reconocimiento (local, sin nube).</p></div></div>
       <div class="panel-b">
         <div class="setting-row">
           <div>
-            <div class="set-name">Atajo de captura rápida</div>
+            <div class="set-name">Micrófono de entrada</div>
+            <div class="set-desc">Elige el dispositivo que capturará tu voz. Igual que en Hex: seleccionas la fuente correcta para que te entienda bien.</div>
+          </div>
+          <select class="select" id="cfgMic" style="min-width:320px;max-width:420px">
+            <option value="">Predeterminado del sistema</option>
+            ${mics.map(m => `<option value="${escapeHtml(m.deviceId)}" ${configCache.micDeviceId === m.deviceId ? "selected" : ""}>${escapeHtml(m.label || "Micrófono (" + m.deviceId.slice(0,8) + "...)")}</option>`).join("")}
+          </select>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="set-name">Idioma de reconocimiento</div>
+            <div class="set-desc">Idioma usado por el motor nativo de Windows (SAPI). Debe estar instalado en el equipo. Si no está, se usará el reconocedor disponible.</div>
+          </div>
+          <select class="select" id="cfgLang">
+            ${[["es-ES","Español (España)"],["es-MX","Español (México)"],["es-CO","Español (Colombia)"],["en-US","English (US)"],["en-GB","English (UK)"]].map(([v,l]) =>
+              `<option value="${v}" ${configCache.language === v ? "selected" : ""}>${l}</option>`).join("")}
+          </select>
+        </div>
+        <div class="note" style="margin-top:8px"><strong>Local:</strong> el audio se procesa con el motor de voz nativo de Windows instalado en este equipo. No se descarga nada ni se envía audio a internet.</div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-h"><div><h3>Atajos y comportamiento</h3><p>Control global, incluso fuera de la app.</p></div></div>
+      <div class="panel-b">
+        <div class="setting-row">
+          <div>
+            <div class="set-name">Atajo de captura / dictado</div>
             <div class="set-desc">Atajo global para abrir el overlay. Formato Tauri, ej: <code>CommandOrControl+Shift+Space</code>.</div>
           </div>
           <input class="text-input" id="cfgHotkey" value="${escapeHtml(configCache.hotkey)}" />
@@ -480,8 +690,8 @@ function renderSettings() {
       <div class="panel-h"><div><h3>Acerca de</h3></div></div>
       <div class="panel-b">
         <p style="margin:0; color:var(--muted); line-height:1.7">
-          <strong style="color:var(--ink)">KeySnap</strong> v0.1.0 — utilidad de escritorio nativa para captura rápida de texto.<br>
-          Sin IA, sin modelos, sin red. Datos locales.<br>
+          <strong style="color:var(--ink)">KeySnap</strong> v0.1.0 — dictado/captura de texto nativa para escritorio.<br>
+          Sin nube, sin modelos descargados, sin telemetría. Usa el motor de voz nativo de Windows.<br>
           Licencia MIT.
         </p>
       </div>
@@ -489,12 +699,16 @@ function renderSettings() {
   `);
 
   document.getElementById("btnSaveSettings")?.addEventListener("click", async () => {
+    const micSel = document.getElementById("cfgMic") as HTMLSelectElement;
     const next: Config = {
       ...configCache,
       hotkey: (document.getElementById("cfgHotkey") as HTMLInputElement).value.trim() || DEFAULT_CONFIG.hotkey,
       pasteLastHotkey: (document.getElementById("cfgPasteLast") as HTMLInputElement).value.trim() || DEFAULT_CONFIG.pasteLastHotkey,
       retentionDays: parseInt((document.getElementById("cfgRetention") as HTMLSelectElement).value, 10),
       autostart: (document.getElementById("cfgAutostart") as HTMLSelectElement).value === "true",
+      language: (document.getElementById("cfgLang") as HTMLSelectElement).value,
+      micDeviceId: micSel.value,
+      micDeviceLabel: micSel.options[micSel.selectedIndex]?.text || "",
     };
     await saveConfig(next);
     configCache = next;

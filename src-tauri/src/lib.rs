@@ -22,6 +22,16 @@ struct Config {
     retention_days: u32,
     autostart: bool,
     theme: String,
+    #[serde(default = "default_language")]
+    language: String,
+    #[serde(default)]
+    mic_device_id: String,
+    #[serde(default)]
+    mic_device_label: String,
+}
+
+fn default_language() -> String {
+    "es-ES".to_string()
 }
 
 impl Default for Config {
@@ -32,6 +42,9 @@ impl Default for Config {
             retention_days: 7,
             autostart: false,
             theme: "light".to_string(),
+            language: default_language(),
+            mic_device_id: String::new(),
+            mic_device_label: String::new(),
         }
     }
 }
@@ -314,6 +327,143 @@ fn submit_capture(app: AppHandle, state: State<'_, AppState>, text: String, mode
     Ok(())
 }
 
+fn decode_base64(data: &str) -> Result<Vec<u8>, String> {
+    // minimal base64 decoder (no extra dep)
+    const TABLE: [i8; 256] = {
+        let mut t = [-1i8; 256];
+        let mut i: u8 = 0;
+        while i < 26 { t[(b'A' + i) as usize] = i as i8; i += 1; }
+        i = 0;
+        while i < 26 { t[(b'a' + i) as usize] = (i + 26) as i8; i += 1; }
+        i = 0;
+        while i < 10 { t[(b'0' + i) as usize] = (i + 52) as i8; i += 1; }
+        t[b'+' as usize] = 62; t[b'/' as usize] = 63;
+        t
+    };
+    let bytes: Vec<u8> = data.bytes().filter(|b| !b" \n\r\t".contains(b)).collect();
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        let a = TABLE[bytes[i] as usize]; let b = TABLE[bytes[i+1] as usize];
+        let c = if bytes[i+2] == b'=' { -2 } else { TABLE[bytes[i+2] as usize] };
+        let d = if bytes[i+3] == b'=' { -2 } else { TABLE[bytes[i+3] as usize] };
+        if a < 0 || b < 0 || c == -1 || d == -1 { return Err("base64 inválido".into()); }
+        let n: u32 = ((a as u32) << 18) | ((b as u32) << 12) | (((c.max(0)) as u32) << 6) | ((d.max(0)) as u32);
+        out.push(((n >> 16) & 0xFF) as u8);
+        if c != -2 { out.push(((n >> 8) & 0xFF) as u8); }
+        if d != -2 { out.push((n & 0xFF) as u8); }
+        i += 4;
+    }
+    // handle remaining 2 or 3 chars
+    let rem = bytes.len() - i;
+    if rem == 2 {
+        let a = TABLE[bytes[i] as usize]; let b = TABLE[bytes[i+1] as usize];
+        if a < 0 || b < 0 { return Err("base64 inválido".into()); }
+        let n: u32 = ((a as u32) << 18) | ((b as u32) << 12);
+        out.push(((n >> 16) & 0xFF) as u8);
+    } else if rem == 3 {
+        let a = TABLE[bytes[i] as usize]; let b = TABLE[bytes[i+1] as usize];
+        let c = if bytes[i+2] == b'=' { -2 } else { TABLE[bytes[i+2] as usize] };
+        if a < 0 || b < 0 || c == -1 { return Err("base64 inválido".into()); }
+        let n: u32 = ((a as u32) << 18) | ((b as u32) << 12) | (((c.max(0)) as u32) << 6);
+        out.push(((n >> 16) & 0xFF) as u8);
+        if c != -2 { out.push(((n >> 8) & 0xFF) as u8); }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn transcribe_wav_base64(app: AppHandle, wav_base64: String, language: Option<String>) -> Result<String, String> {
+    let bytes = decode_base64(&wav_base64)?;
+    if bytes.len() < 44 {
+        return Err("Audio vacío o inválido".into());
+    }
+    let dir = app_data_dir(&app)?;
+    let wav_path = dir.join("last_capture.wav");
+    fs::write(&wav_path, &bytes).map_err(|e| format!("No se pudo guardar audio temporal: {e}"))?;
+
+    let lang = language.unwrap_or_else(|| "es-ES".to_string());
+    // PowerShell script using System.Speech (local, offline, no download)
+    let ps = format!(r#"
+Add-Type -AssemblyName System.Speech
+$culture = [System.Globalization.CultureInfo]::GetCultureInfo('{lang}')
+$engine = $null
+try {{
+  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($culture)
+}} catch {{
+  # fallback: try installed recognizers
+  $installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()
+  if ($installed.Count -eq 0) {{
+    Write-Output '__KEYSNAP_ERR__:No hay reconocedores de voz instalados en Windows.'
+    exit 0
+  }}
+  $match = $installed | Where-Object {{ $_.Culture.Name -eq '{lang}' }} | Select-Object -First 1
+  if (-not $match) {{ $match = $installed | Where-Object {{ $_.Culture.TwoLetterISOLanguageName -eq $culture.TwoLetterISOLanguageName }} | Select-Object -First 1 }}
+  if (-not $match) {{ $match = $installed | Select-Object -First 1 }}
+  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($match.Culture)
+}}
+$engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
+$engine.SetInputToWaveFile('{wav}')
+$engine.InitialSilenceTimeout = [TimeSpan]::FromSeconds(3)
+$engine.BabbleTimeout = [TimeSpan]::FromSeconds(2)
+$engine.EndSilenceTimeout = [TimeSpan]::FromSeconds(1)
+$engine.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromSeconds(1.5)
+$sb = New-Object System.Text.StringBuilder
+while ($true) {{
+  $result = $engine.Recognize([TimeSpan]::FromSeconds(8))
+  if ($null -eq $result) {{ break }}
+  if ($sb.Length -gt 0) {{ [void]$sb.Append(' ') }}
+  [void]$sb.Append($result.Text)
+}}
+$engine.Dispose()
+Write-Output ('__KEYSNAP_OK__:' + $sb.ToString())
+"#, lang = lang.replace("'", "''"), wav = wav_path.to_string_lossy().replace("'", "''"));
+
+    // write script to temp file to avoid quoting hell
+    let ps_path = dir.join("transcribe_tmp.ps1");
+    fs::write(&ps_path, &ps).map_err(|e| format!("No se pudo escribir script temporal: {e}"))?;
+
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&ps_path)
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar PowerShell: {e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    // cleanup
+    let _ = fs::remove_file(&ps_path);
+
+    if let Some(err) = stdout.strip_prefix("__KEYSNAP_ERR__:") {
+        return Err(err.to_string());
+    }
+    if let Some(text) = stdout.strip_prefix("__KEYSNAP_OK__:") {
+        let t = text.trim().to_string();
+        if t.is_empty() {
+            return Err("No se reconoció texto. Revisa el micrófono y el idioma configurado.".into());
+        }
+        return Ok(t);
+    }
+
+    // Sometimes powershell emits extra lines; look for marker
+    for line in stdout.lines() {
+        if let Some(text) = line.strip_prefix("__KEYSNAP_OK__:") {
+            let t = text.trim().to_string();
+            if t.is_empty() { return Err("No se reconoció texto. Revisa el micrófono y el idioma configurado.".into()); }
+            return Ok(t);
+        }
+        if let Some(err) = line.strip_prefix("__KEYSNAP_ERR__:") {
+            return Err(err.to_string());
+        }
+    }
+
+    if !stderr.is_empty() {
+        return Err(format!("Error de reconocimiento: {stderr}"));
+    }
+    Err("No se obtuvo resultado del motor de reconocimiento.".into())
+}
+
 #[tauri::command]
 fn paste_last(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     let last = {
@@ -516,7 +666,8 @@ pub fn run() {
             show_capture_window_cmd,
             submit_capture,
             copy_to_clipboard,
-            paste_last
+            paste_last,
+            transcribe_wav_base64
         ])
         .run(tauri::generate_context!())
         .expect("error al ejecutar KeySnap");
