@@ -575,4 +575,52 @@
       renderHistory();
       updateStats();
       ensureSupported();
+
+      // --- Puente Tauri (desktop): hotkey global + auto-paste ---
+      const isTauri = () => !!(window.__TAURI__ && window.__TAURI__.core);
+      if (isTauri()) {
+        (async () => {
+          const { invoke } = window.__TAURI__.core;
+          const { listen } = window.__TAURI__.event;
+          const { getCurrentWindow } = window.__TAURI__.window;
+
+          // al finalizar: guardar historial y pegar en app activa
+          const _origFinalize = finalizeSession;
+          finalizeSession = async function() {
+            const text = sessionText.trim();
+            if (!text) {
+              sessionText = '';
+              try { await invoke('set_recording_state', { value: false }); } catch {}
+              return;
+            }
+            sessionText = '';
+            try {
+              await invoke('submit_capture', { text: text, mode: 'pasted' });
+              finalText.value = '';
+              updateStats();
+              try { await invoke('set_recording_state', { value: false }); } catch {}
+            } catch (e) {
+              console.error('paste error', e);
+              if (saveHistory.checked) addToHistory(text);
+              copyText(text, true);
+              try { await invoke('set_recording_state', { value: false }); } catch {}
+              showToast('Guardado en historial (no se pudo pegar)');
+            }
+          };
+
+          await listen('start-recording', async () => {
+            if (!listening) {
+              try { await getCurrentWindow().show(); await getCurrentWindow().unminimize(); } catch {}
+              start();
+            }
+          });
+          await listen('stop-recording', async () => {
+            if (listening) {
+              stop();
+            } else {
+              try { await invoke('set_recording_state', { value: false }); } catch {}
+            }
+          });
+        })();
+      }
     })();
