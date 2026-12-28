@@ -117,6 +117,7 @@
     .mic-row{display:flex;gap:8px;align-items:flex-end}
     .mic-row select{flex:1}
     .mic-row button{white-space:nowrap}
+    .theme-btn{min-width:auto;padding:10px 12px}
 
     /* Dark mode */
     body.dark{
@@ -139,9 +140,7 @@
     body.dark .tab.active{color:#9fd7c4}
     body.dark .kbd{background:#252827;color:#cfcfcb;border-color:#3a3f3d}
     body.dark .hint{background:#181b1a;border-color:#2a2e2c}
-    body.dark .empty{background:#181b1a}
-    body.dark .history-item{background:#181b1a}
-    .theme-btn{min-width:auto;padding:10px 12px}
+    body.dark .empty, body.dark .history-item{background:#181b1a}
   </style>
 </head>
 <body>
@@ -190,14 +189,14 @@
 
         <div id="tab-ajustes" class="panel active">
           <div class="field">
-            <label for="micSelect">Micrófono</label>
+            <label for="micSelect">Micrófono detectado</label>
             <div class="mic-row">
               <select id="micSelect">
                 <option value="">Predeterminado del sistema</option>
               </select>
               <button id="refreshMicsBtn" class="small" type="button">Actualizar</button>
             </div>
-            <div class="small" id="micHint" style="margin-top:6px">Nota: el reconocimiento de voz del navegador usa el micrófono predeterminado del sistema. Aquí puedes ver los dispositivos disponibles.</div>
+            <div class="small" id="micHint" style="margin-top:6px">Pulsa "Actualizar" para ver tus micrófonos. El reconocimiento del navegador usa el micrófono predeterminado de Windows.</div>
           </div>
 
           <div class="field">
@@ -272,7 +271,9 @@
   </div>
 
   <div id="toast" class="toast">Copiado</div>
+
   <script>
+
     (function () {
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       const toggleBtn = document.getElementById('toggleBtn');
@@ -303,24 +304,21 @@
       const statWords = document.getElementById('statWords');
       const statLast = document.getElementById('statLast');
       const toast = document.getElementById('toast');
-      const micSelect = document.getElementById('micSelect');
-      const refreshMicsBtn = document.getElementById('refreshMicsBtn');
-      const micHint = document.getElementById('micHint');
 
       const STORAGE_KEY = 'voz-a-texto-v1';
       const DEFAULT_RULES = [
         'nueva linea => \\n',
-        'nueva línea => \\n',
+        'nueva lÃ­nea => \\n',
         'nuevo parrafo => \\n\\n',
-        'nuevo párrafo => \\n\\n',
+        'nuevo pÃ¡rrafo => \\n\\n',
         'punto y coma => ;',
         'dos puntos => :',
         'coma => ,',
         'punto => .',
         'signo de interrogacion => ?',
-        'signo de interrogación => ?',
+        'signo de interrogaciÃ³n => ?',
         'signo de exclamacion => !',
-        'signo de exclamación => !'
+        'signo de exclamaciÃ³n => !'
       ].join('\n');
 
       let recognition = null;
@@ -415,7 +413,7 @@
           if (!from) continue;
           rules.push({ from, to });
         }
-        // Reglas más largas primero para evitar reemplazos parciales raros
+        // Reglas mÃ¡s largas primero para evitar reemplazos parciales raros
         rules.sort((a, b) => b.from.length - a.from.length);
         return rules;
       }
@@ -432,7 +430,7 @@
           const re = new RegExp(escapeRegExp(rule.from), 'gi');
           out = out.replace(re, rule.to);
         }
-        // Limpieza de espacios antes de puntuación común
+        // Limpieza de espacios antes de puntuaciÃ³n comÃºn
         out = out.replace(/\s+([,.;:!?])/g, '$1');
         return out;
       }
@@ -481,18 +479,18 @@
         r.onerror = function (event) {
           console.warn('Speech error:', event.error);
           if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-            setStatus('Permiso de micrófono denegado', false);
-            interimText.textContent = 'Permite el acceso al micrófono en el navegador y vuelve a intentar.';
+            setStatus('Permiso de micrÃ³fono denegado', false);
+            interimText.textContent = 'Permite el acceso al micrÃ³fono en el navegador y vuelve a intentar.';
             manualStop = true;
           } else if (event.error === 'no-speech') {
-            interimText.textContent = 'No se detectó voz. Sigue escuchando...';
+            interimText.textContent = 'No se detectÃ³ voz. Sigue escuchando...';
           } else if (event.error === 'audio-capture') {
-            setStatus('No se encontró micrófono', false);
-            interimText.textContent = 'No se detectó un micrófono. Conéctalo y vuelve a intentar.';
+            setStatus('No se encontrÃ³ micrÃ³fono', false);
+            interimText.textContent = 'No se detectÃ³ un micrÃ³fono. ConÃ©ctalo y vuelve a intentar.';
             manualStop = true;
           } else if (event.error === 'network') {
             setStatus('Error de red', false);
-            interimText.textContent = 'Hubo un problema de red con el servicio de reconocimiento. Verifica tu conexión.';
+            interimText.textContent = 'Hubo un problema de red con el servicio de reconocimiento. Verifica tu conexiÃ³n.';
           } else if (event.error !== 'aborted') {
             interimText.textContent = 'Error: ' + event.error;
           }
@@ -504,7 +502,7 @@
           toggleBtn.textContent = modeSelect.value === 'hold' ? 'Mantener para hablar' : 'Empezar a escuchar';
           toggleBtn.classList.remove('listening');
           if (!wasManual && !holdActive) {
-            // Algunos navegadores cortan la sesión; reiniciamos si el usuario no la detuvo.
+            // Algunos navegadores cortan la sesiÃ³n; reiniciamos si el usuario no la detuvo.
             try {
               setStatus('Reconectando...', true);
               recognition = buildRecognition();
@@ -530,7 +528,7 @@
         finalText.value += (needsSpace ? ' ' : '') + clean;
         sessionText += (sessionText && needsSpace ? ' ' : '') + clean;
         lastDictation = clean;
-        statLast.textContent = 'Última dictación: ' + (lastDictation.length > 40 ? lastDictation.slice(0, 40) + '…' : lastDictation);
+        statLast.textContent = 'Ãšltima dictaciÃ³n: ' + (lastDictation.length > 40 ? lastDictation.slice(0, 40) + 'â€¦' : lastDictation);
         finalText.scrollTop = finalText.scrollHeight;
         updateStats();
       }
@@ -599,7 +597,7 @@
         const items = state.history || [];
         historyCount.textContent = String(items.length);
         if (!items.length) {
-          historyList.innerHTML = '<div class="empty">No hay dictados guardados todavía.</div>';
+          historyList.innerHTML = '<div class="empty">No hay dictados guardados todavÃ­a.</div>';
           return;
         }
         historyList.innerHTML = items.map(item => {
@@ -608,7 +606,7 @@
           const safe = escapeHtml(item.text);
           return '<div class="history-item">' +
             '<div class="history-top">' +
-              '<div class="history-time">' + escapeHtml(when) + ' · ' + escapeHtml(item.lang || '') + '</div>' +
+              '<div class="history-time">' + escapeHtml(when) + ' Â· ' + escapeHtml(item.lang || '') + '</div>' +
             '</div>' +
             '<div class="history-text">' + safe + '</div>' +
             '<div class="history-actions">' +
@@ -643,8 +641,7 @@
           autoPunct: autoPunct.checked,
           soundFx: soundFx.checked,
           saveHistory: saveHistory.checked,
-          applyRules: applyRules.checked,
-          micDeviceId: micSelect ? micSelect.value : ''
+          applyRules: applyRules.checked
         };
         saveState({ settings: state.settings, rules: rulesArea.value });
       }
@@ -664,39 +661,6 @@
         syncModeUi();
       }
 
-      async function refreshMics(requestPermission) {
-        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-          micHint.textContent = 'Este navegador no permite listar dispositivos de audio.';
-          return;
-        }
-        if (requestPermission) {
-          try {
-            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            stream.getTracks().forEach(t => t.stop());
-          } catch (e) {
-            // seguir intentando listar (puede mostrar sin etiquetas)
-          }
-        }
-        try {
-          const devices = await navigator.mediaDevices.enumerateDevices();
-          const mics = devices.filter(d => d.kind === 'audioinput');
-          const current = (getState().settings || {}).micDeviceId || '';
-          micSelect.innerHTML = '<option value="">Predeterminado del sistema</option>' +
-            mics.map((m, i) => {
-              const label = m.label || ('Microfono ' + (i+1));
-              return '<option value="' + escapeHtml(m.deviceId) + '"' + (m.deviceId === current ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
-            }).join('');
-          if (mics.length) {
-            const hasLabels = mics.some(m => m.label);
-            micHint.textContent = 'Se detectaron ' + mics.length + ' microfono(s).' + (hasLabels ? '' : ' Pulsa "Actualizar" para ver los nombres.') + ' Nota: el reconocimiento del navegador usa el microfono predeterminado del sistema.';
-          } else {
-            micHint.textContent = 'No se detectaron microfonos. Pulsa "Actualizar" y permite el permiso.';
-          }
-        } catch (e) {
-          micHint.textContent = 'No se pudo listar microfonos: ' + (e && e.message ? e.message : e);
-        }
-      }
-
       function syncModeUi() {
         if (modeSelect.value === 'hold') {
           toggleBtn.textContent = listening ? 'Escuchando (suelta para parar)' : 'Mantener para hablar';
@@ -708,14 +672,14 @@
       // UI events
       toggleBtn.addEventListener('click', function () {
         if (modeSelect.value === 'hold') {
-          // En modo hold, click funciona como toggle también (accesible)
+          // En modo hold, click funciona como toggle tambiÃ©n (accesible)
           if (listening) { holdActive = false; stop(); } else { start(); }
           return;
         }
         if (listening) stop(); else start();
       });
 
-      // Hold-to-talk por puntero en el botón
+      // Hold-to-talk por puntero en el botÃ³n
       function holdStart(e) {
         if (modeSelect.value !== 'hold') return;
         if (e.button !== undefined && e.button !== 0) return;
@@ -740,7 +704,7 @@
       });
 
       copyLastBtn.addEventListener('click', function () {
-        if (!lastDictation) { showToast('No hay última dictación'); return; }
+        if (!lastDictation) { showToast('No hay Ãºltima dictaciÃ³n'); return; }
         copyText(lastDictation, false);
       });
 
@@ -761,7 +725,7 @@
       });
 
       clearBtn.addEventListener('click', function () {
-        if (finalText.value.trim() && !confirm('¿Borrar toda la transcripción?')) return;
+        if (finalText.value.trim() && !confirm('Â¿Borrar toda la transcripciÃ³n?')) return;
         finalText.value = '';
         interimText.textContent = '';
         updateStats();
@@ -854,8 +818,8 @@
 
       clearHistoryBtn.addEventListener('click', function () {
         const state = getState();
-        if (!(state.history || []).length) { showToast('El historial ya está vacío'); return; }
-        if (!confirm('¿Borrar todo el historial de dictados?')) return;
+        if (!(state.history || []).length) { showToast('El historial ya estÃ¡ vacÃ­o'); return; }
+        if (!confirm('Â¿Borrar todo el historial de dictados?')) return;
         saveState({ history: [] });
         renderHistory();
         showToast('Historial borrado');
@@ -872,9 +836,6 @@
       });
 
       // Persistir ajustes
-      if (refreshMicsBtn) refreshMicsBtn.addEventListener('click', () => refreshMics(true));
-      if (micSelect) micSelect.addEventListener('change', persistSettings);
-
       [langSelect, customLang, modeSelect, autoCopy, autoPunct, soundFx, saveHistory, applyRules].forEach(el => {
         el.addEventListener('change', function () {
           persistSettings();
@@ -885,11 +846,21 @@
       rulesArea.addEventListener('blur', persistSettings);
       finalText.addEventListener('input', updateStats);
 
-      // Theme
+      // Init
+      loadSettings();
+      renderHistory();
+      updateStats();
+      ensureSupported();
+    })();
+  
+  </script>
+  <script>
+    // Extras seguros: tema + listado de micros (no tocan la logica de reconocimiento)
+    (function () {
       const themeBtn = document.getElementById('themeBtn');
       function applyTheme(theme) {
         document.body.classList.toggle('dark', theme === 'dark');
-        if (themeBtn) themeBtn.textContent = theme === 'dark' ? '☀' : '◐';
+        if (themeBtn) themeBtn.textContent = theme === 'dark' ? '\u2600' : '\u25D0';
       }
       const savedTheme = localStorage.getItem('keysnap-theme') || 'light';
       applyTheme(savedTheme);
@@ -899,14 +870,51 @@
         applyTheme(next);
       });
 
-      // Init
-      loadSettings();
-      renderHistory();
-      updateStats();
-      ensureSupported();
+      const micSelect = document.getElementById('micSelect');
+      const refreshMicsBtn = document.getElementById('refreshMicsBtn');
+      const micHint = document.getElementById('micHint');
+
+      async function refreshMics(requestPermission) {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
+          micHint.textContent = 'Este navegador no permite listar dispositivos de audio.';
+          return;
+        }
+        if (requestPermission) {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            stream.getTracks().forEach(t => t.stop());
+          } catch (e) {
+            // si se niega el permiso, igual intentamos listar
+          }
+        }
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const mics = devices.filter(d => d.kind === 'audioinput');
+          const saved = localStorage.getItem('keysnap-mic-id') || '';
+          micSelect.innerHTML = '<option value="">Predeterminado del sistema</option>' +
+            mics.map((m, i) => {
+              const label = m.label || ('Microfono ' + (i + 1));
+              const safe = label.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+              const val = (m.deviceId || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+              return '<option value="' + val + '"' + (m.deviceId === saved ? ' selected' : '') + '>' + safe + '</option>';
+            }).join('');
+          if (mics.length) {
+            const hasLabels = mics.some(m => m.label);
+            micHint.textContent = 'Se detectaron ' + mics.length + ' microfono(s).' + (hasLabels ? '' : ' Pulsa "Actualizar" para ver los nombres (pide permiso).') + ' Nota: el reconocimiento del navegador usa el microfono predeterminado de Windows; para usar otra interfaz, cambiala como predeterminada en Sonido de Windows.';
+          } else {
+            micHint.textContent = 'No se detectaron microfonos.';
+          }
+        } catch (e) {
+          micHint.textContent = 'No se pudo listar microfonos: ' + (e && e.message ? e.message : e);
+        }
+      }
+
+      if (refreshMicsBtn) refreshMicsBtn.addEventListener('click', () => refreshMics(true));
+      if (micSelect) micSelect.addEventListener('change', () => localStorage.setItem('keysnap-mic-id', micSelect.value));
+
+      // listar sin pedir permiso al cargar
       refreshMics(false);
     })();
-  
   </script>
 </body>
 </html>
