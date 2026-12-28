@@ -21,6 +21,7 @@ type Config = {
   language: string;
   micDeviceId: string;
   micDeviceLabel: string;
+  engine: "webspeech" | "sapi";
 };
 
 const DEFAULT_CONFIG: Config = {
@@ -32,6 +33,7 @@ const DEFAULT_CONFIG: Config = {
   language: "es-ES",
   micDeviceId: "",
   micDeviceLabel: "",
+  engine: "webspeech",
 };
 
 const isTauri = () => "__TAURI_INTERNALS__" in window;
@@ -179,6 +181,8 @@ async function renderCapture() {
   let chunks: Float32Array[] = [];
   let recording = false;
   let sampleRate = 16000;
+  let recognition: any = null;
+  let webSpeechFinal = "";
 
   function beep(freq=880, dur=0.08) {
     try {
@@ -261,6 +265,74 @@ async function renderCapture() {
 
   async function startRecording() {
     if (recording) return;
+    const engine = (cfg as any).engine || "webspeech";
+
+    if (engine === "webspeech") {
+      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (!SR) {
+        setStatus("no soportado");
+        recHint.textContent = "Web Speech no está disponible en este WebView. Cambia el motor a SAPI en Ajustes.";
+        if (isTauri()) { try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {} }
+        return;
+      }
+      webSpeechFinal = "";
+      recognition = new SR();
+      recognition.lang = cfg.language || "es-ES";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.onresult = (event: any) => {
+        let interim = "";
+        let finalText = "";
+        for (let i = 0; i < event.results.length; i++) {
+          const r = event.results[i];
+          if (r.isFinal) finalText += r[0].transcript;
+          else interim += r[0].transcript;
+        }
+        webSpeechFinal = finalText;
+        input.value = (finalText + (interim ? (finalText ? " " : "") + interim : "")).trim();
+      };
+      recognition.onerror = (event: any) => {
+        console.error("speech error", event.error);
+        if (event.error === "no-speech") recHint.textContent = "No se detectó voz. Intenta de nuevo.";
+        else if (event.error === "audio-capture") { recHint.textContent = "No se detectó micrófono."; setStatus("error mic"); }
+        else if (event.error === "not-allowed") { recHint.textContent = "Permiso de micrófono denegado."; setStatus("sin permiso"); }
+        else recHint.textContent = "Error de reconocimiento: " + event.error;
+      };
+      recognition.onend = async () => {
+        if (!recording) return;
+        recording = false;
+        btnRecord.disabled = false;
+        btnStop.disabled = true;
+        beep(660, 0.07);
+        const text = (webSpeechFinal || input.value).trim();
+        if (text) {
+          input.value = text;
+          setStatus("pegando...");
+          recHint.textContent = "Texto reconocido. Pegando...";
+          await submit("pasted");
+        } else {
+          setStatus("sin resultado");
+          recHint.textContent = "No se reconoció texto.";
+          if (isTauri()) { try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {} }
+        }
+      };
+      try {
+        recognition.start();
+        recording = true;
+        btnRecord.disabled = true;
+        btnStop.disabled = false;
+        setStatus("grabando...", true);
+        recHint.textContent = "Escuchando… habla ahora.";
+        beep(880, 0.09);
+      } catch (e) {
+        console.error(e);
+        setStatus("error");
+        recHint.textContent = "No se pudo iniciar reconocimiento de voz.";
+      }
+      return;
+    }
+
+    // SAPI/WAV path (local, offline, usa mic seleccionado)
     try {
       const constraints: MediaStreamConstraints = {
         audio: cfg.micDeviceId ? { deviceId: { exact: cfg.micDeviceId } } : true
@@ -293,6 +365,28 @@ async function renderCapture() {
 
   async function stopRecording(transcribe: boolean) {
     if (!recording) return;
+    const engine = (cfg as any).engine || "webspeech";
+
+    if (engine === "webspeech" && recognition) {
+      recording = false;
+      btnRecord.disabled = false;
+      btnStop.disabled = true;
+      const rec = recognition;
+      recognition = null;
+      if (!transcribe) {
+        try { rec.abort(); } catch {}
+        setStatus("listo"); recHint.textContent = "Grabación cancelada."; beep(440,0.06); return;
+      }
+      beep(660, 0.07);
+      try { rec.stop(); } catch {
+        const text = (webSpeechFinal || input.value).trim();
+        if (text) { input.value = text; setStatus("pegando..."); await submit("pasted"); }
+        else { setStatus("sin resultado"); recHint.textContent = "No se reconoció texto."; }
+      }
+      return;
+    }
+
+    // SAPI/WAV path
     recording = false;
     btnRecord.disabled = false;
     btnStop.disabled = true;
@@ -328,7 +422,6 @@ async function renderCapture() {
           input.value = (input.value.trim() ? input.value.trimEnd() + " " : "") + text.trim();
           setStatus("pegando...");
           recHint.textContent = "Texto reconocido. Pegando...";
-          // Auto-paste (flujo tipo Hex)
           await submit("pasted");
           return;
         } else {
@@ -345,7 +438,6 @@ async function renderCapture() {
       setStatus("error");
       recHint.textContent = String(e?.message || e || "Error al transcribir");
       beep(220, 0.12);
-      // mostrar ventana para que el usuario vea el error
       if (isTauri()) { try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {} }
       toast("Error al transcribir");
     }
@@ -478,7 +570,7 @@ function renderHome() {
     <div class="cards">
       <div class="card"><div class="k">Capturas hoy</div><div class="v">${todayCount}</div><div class="s">en este equipo</div></div>
       <div class="card"><div class="k">En historial</div><div class="v">${total}</div><div class="s">Retención: ${configCache.retentionDays} días</div></div>
-      <div class="card"><div class="k">Motor</div><div class="v">Windows</div><div class="s">Reconocimiento nativo local (SAPI)</div></div>
+      <div class="card"><div class="k">Motor</div><div class="v">${escapeHtml(((configCache as any).engine||"webspeech") === "sapi" ? "SAPI" : "Web Speech")}</div><div class="s">Configurable en Ajustes</div></div>
     </div>
 
     <div class="panel">
@@ -678,7 +770,17 @@ async function renderSettings() {
               `<option value="${v}" ${configCache.language === v ? "selected" : ""}>${l}</option>`).join("")}
           </select>
         </div>
-        <div class="note" style="margin-top:8px"><strong>Local:</strong> el audio se procesa con el motor de voz nativo de Windows instalado en este equipo. No se descarga nada ni se envía audio a internet.</div>
+        <div class="setting-row">
+          <div>
+            <div class="set-name">Motor de reconocimiento</div>
+            <div class="set-desc"><strong>Web Speech</strong>: usa el motor de voz del WebView (suele reconocer muy bien español, pero puede usar servicio online según el sistema). <strong>SAPI (local)</strong>: 100% offline, usa reconocedores instalados en Windows (solo idiomas instalados).</div>
+          </div>
+          <select class="select" id="cfgEngine">
+            <option value="webspeech" ${(configCache as any).engine !== "sapi" ? "selected" : ""}>Web Speech (recomendado)</option>
+            <option value="sapi" ${(configCache as any).engine === "sapi" ? "selected" : ""}>Windows SAPI (100% local/offline)</option>
+          </select>
+        </div>
+        <div class="note" style="margin-top:8px"><strong>Nota:</strong> si tu prioridad es máxima privacidad/offline, usa SAPI y verifica que el idioma esté instalado en Windows. Si tu prioridad es que entienda bien español ya, usa Web Speech.</div>
       </div>
     </div>
 
@@ -839,6 +941,7 @@ async function renderSettings() {
       language: (document.getElementById("cfgLang") as HTMLSelectElement).value,
       micDeviceId: micSel.value,
       micDeviceLabel: micSel.options[micSel.selectedIndex]?.text || "",
+      engine: ((document.getElementById("cfgEngine") as HTMLSelectElement).value as any) || "webspeech",
     };
     await saveConfig(next);
     configCache = next;
