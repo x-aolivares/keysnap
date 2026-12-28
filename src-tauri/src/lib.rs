@@ -1,0 +1,523 @@
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::Mutex,
+    thread,
+    time::Duration,
+};
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, State,
+};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Config {
+    hotkey: String,
+    paste_last_hotkey: String,
+    retention_days: u32,
+    autostart: bool,
+    theme: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            hotkey: "CommandOrControl+Shift+Space".to_string(),
+            paste_last_hotkey: "CommandOrControl+Shift+V".to_string(),
+            retention_days: 7,
+            autostart: false,
+            theme: "light".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryItem {
+    id: String,
+    text: String,
+    created_at: String,
+    #[serde(default)]
+    app_name: Option<String>,
+    mode: String, // "pasted" | "copied"
+}
+
+#[derive(Default)]
+struct AppState {
+    config: Mutex<Config>,
+    history: Mutex<Vec<HistoryItem>>,
+    previous_hwnd: Mutex<Option<isize>>,
+}
+
+fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("No se pudo resolver app_data_dir: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("No se pudo crear app_data_dir: {e}"))?;
+    Ok(dir)
+}
+
+fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app_data_dir(app)?.join("config.json"))
+}
+
+fn history_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app_data_dir(app)?.join("history.json"))
+}
+
+fn load_config(app: &AppHandle) -> Config {
+    let path = match config_path(app) {
+        Ok(p) => p,
+        Err(_) => return Config::default(),
+    };
+    match fs::read_to_string(&path) {
+        Ok(s) => serde_json::from_str::<Config>(&s).unwrap_or_default(),
+        Err(_) => Config::default(),
+    }
+}
+
+fn save_config_to_disk(app: &AppHandle, config: &Config) -> Result<(), String> {
+    let path = config_path(app)?;
+    let data = serde_json::to_string_pretty(config).map_err(|e| e.to_string())?;
+    fs::write(path, data).map_err(|e| e.to_string())
+}
+
+fn load_history(app: &AppHandle) -> Vec<HistoryItem> {
+    let path = match history_path(app) {
+        Ok(p) => p,
+        Err(_) => return Vec::new(),
+    };
+    match fs::read_to_string(&path) {
+        Ok(s) => serde_json::from_str::<Vec<HistoryItem>>(&s).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn save_history_to_disk(app: &AppHandle, items: &[HistoryItem]) -> Result<(), String> {
+    let path = history_path(app)?;
+    let data = serde_json::to_string_pretty(items).map_err(|e| e.to_string())?;
+    fs::write(path, data).map_err(|e| e.to_string())
+}
+
+fn prune_history(items: &mut Vec<HistoryItem>, retention_days: u32) {
+    if retention_days == 0 {
+        return;
+    }
+    let cutoff = Utc::now() - chrono::Duration::days(retention_days as i64);
+    items.retain(|item| {
+        chrono::DateTime::parse_from_rfc3339(&item.created_at)
+            .map(|d| d.with_timezone(&Utc) >= cutoff)
+            .unwrap_or(true)
+    });
+    if items.len() > 500 {
+        items.truncate(500);
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn get_foreground_hwnd() -> Option<isize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_null() {
+            None
+        } else {
+            Some(hwnd as isize)
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn get_foreground_hwnd() -> Option<isize> {
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn focus_hwnd(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow;
+    unsafe {
+        let _ = SetForegroundWindow(hwnd as windows_sys::Win32::Foundation::HWND);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn focus_hwnd(_hwnd: isize) {}
+
+fn simulate_paste() -> Result<(), String> {
+    use enigo::{Direction, Enigo, Key, Keyboard, Settings};
+    let mut enigo = Enigo::new(&Settings::default()).map_err(|e| format!("No se pudo iniciar Enigo: {e}"))?;
+    // Small delay to let focus settle
+    thread::sleep(Duration::from_millis(60));
+    enigo.key(Key::Control, Direction::Press).map_err(|e| e.to_string())?;
+    enigo.key(Key::Unicode('v'), Direction::Click).map_err(|e| e.to_string())?;
+    enigo.key(Key::Control, Direction::Release).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn set_clipboard_text(text: &str) -> Result<(), String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|e| format!("No se pudo abrir portapapeles: {e}"))?;
+    clipboard
+        .set_text(text.to_string())
+        .map_err(|e| format!("No se pudo escribir portapapeles: {e}"))
+}
+
+fn show_capture_window(app: &AppHandle) {
+    // capture foreground before showing our window
+    let prev = get_foreground_hwnd();
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut slot) = state.previous_hwnd.lock() {
+            *slot = prev;
+        }
+    }
+    if let Some(win) = app.get_webview_window("capture") {
+        let _ = win.center();
+        let _ = win.show();
+        let _ = win.set_focus();
+        // tell frontend to focus input
+        let _ = win.emit("capture-shown", ());
+    }
+}
+
+fn hide_capture_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("capture") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn get_config(state: State<'_, AppState>) -> Config {
+    state.config.lock().map(|c| c.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_config(app: AppHandle, state: State<'_, AppState>, config: Config) -> Result<(), String> {
+    save_config_to_disk(&app, &config)?;
+    if let Ok(mut c) = state.config.lock() {
+        *c = config;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn apply_config(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let config = state.config.lock().map(|c| c.clone()).unwrap_or_default();
+    register_shortcuts(&app, &config)?;
+
+    // autostart
+    use tauri_plugin_autostart::ManagerExt;
+    let autolaunch = app.autolaunch();
+    let enabled = autolaunch.is_enabled().unwrap_or(false);
+    if config.autostart && !enabled {
+        let _ = autolaunch.enable();
+    } else if !config.autostart && enabled {
+        let _ = autolaunch.disable();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn get_history(state: State<'_, AppState>) -> Vec<HistoryItem> {
+    state.history.lock().map(|h| h.clone()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn add_history_item(app: AppHandle, state: State<'_, AppState>, mut item: HistoryItem) -> Result<HistoryItem, String> {
+    if item.id.trim().is_empty() {
+        item.id = uuid::Uuid::new_v4().to_string();
+    }
+    if item.created_at.trim().is_empty() {
+        item.created_at = Utc::now().to_rfc3339();
+    }
+    let retention = state.config.lock().map(|c| c.retention_days).unwrap_or(7);
+    let mut items = state.history.lock().map_err(|_| "No se pudo bloquear historial".to_string())?;
+    items.insert(0, item.clone());
+    prune_history(&mut items, retention);
+    save_history_to_disk(&app, &items)?;
+    Ok(item)
+}
+
+#[tauri::command]
+fn delete_history_item(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let mut items = state.history.lock().map_err(|_| "No se pudo bloquear historial".to_string())?;
+    items.retain(|x| x.id != id);
+    save_history_to_disk(&app, &items)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn clear_history(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let mut items = state.history.lock().map_err(|_| "No se pudo bloquear historial".to_string())?;
+    items.clear();
+    save_history_to_disk(&app, &items)?;
+    Ok(())
+}
+
+#[tauri::command]
+fn show_capture_window_cmd(app: AppHandle) {
+    show_capture_window(&app);
+}
+
+#[tauri::command]
+fn copy_to_clipboard(text: String) -> Result<(), String> {
+    set_clipboard_text(&text)
+}
+
+#[tauri::command]
+fn submit_capture(app: AppHandle, state: State<'_, AppState>, text: String, mode: String) -> Result<(), String> {
+    let text = text.trim_end().to_string();
+    if text.trim().is_empty() {
+        hide_capture_window(&app);
+        return Ok(());
+    }
+
+    // Save to history
+    let item = HistoryItem {
+        id: uuid::Uuid::new_v4().to_string(),
+        text: text.clone(),
+        created_at: Utc::now().to_rfc3339(),
+        app_name: None,
+        mode: mode.clone(),
+    };
+    {
+        let retention = state.config.lock().map(|c| c.retention_days).unwrap_or(7);
+        let mut items = state.history.lock().map_err(|_| "No se pudo bloquear historial".to_string())?;
+        items.insert(0, item);
+        prune_history(&mut items, retention);
+        save_history_to_disk(&app, &items)?;
+    }
+
+    // Always copy to clipboard
+    set_clipboard_text(&text)?;
+
+    // Hide our capture window
+    hide_capture_window(&app);
+
+    if mode == "pasted" {
+        // Restore focus to previous window then paste
+        let prev = state.previous_hwnd.lock().ok().and_then(|p| *p);
+        if let Some(hwnd) = prev {
+            focus_hwnd(hwnd);
+        }
+        // give target window a moment to gain focus
+        thread::sleep(Duration::from_millis(120));
+        simulate_paste()?;
+    }
+
+    // notify main window to refresh
+    let _ = app.emit("history-updated", ());
+    Ok(())
+}
+
+#[tauri::command]
+fn paste_last(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let last = {
+        let items = state.history.lock().map_err(|_| "No se pudo bloquear historial".to_string())?;
+        items.first().cloned()
+    };
+    let Some(item) = last else {
+        return Err("No hay capturas en el historial".to_string());
+    };
+    set_clipboard_text(&item.text)?;
+    // We are likely in hotkey context; previous foreground is the target
+    let prev = state.previous_hwnd.lock().ok().and_then(|p| *p);
+    if let Some(hwnd) = prev {
+        focus_hwnd(hwnd);
+    }
+    thread::sleep(Duration::from_millis(120));
+    simulate_paste()?;
+    let _ = app.emit("history-updated", ());
+    Ok(())
+}
+
+fn register_shortcuts(app: &AppHandle, config: &Config) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    // Capture hotkey
+    let capture_hotkey = config.hotkey.clone();
+    if !capture_hotkey.trim().is_empty() {
+        let shortcut: Shortcut = capture_hotkey
+            .parse()
+            .map_err(|e| format!("Atajo de captura inválido '{}': {e}", capture_hotkey))?;
+        let app_handle = app.clone();
+        gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                // store foreground window before showing ours
+                let prev = get_foreground_hwnd();
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    if let Ok(mut slot) = state.previous_hwnd.lock() {
+                        *slot = prev;
+                    }
+                }
+                show_capture_window(&app_handle);
+            }
+        })
+        .map_err(|e| format!("No se pudo registrar atajo de captura: {e}"))?;
+    }
+
+    // Paste-last hotkey
+    let paste_hotkey = config.paste_last_hotkey.clone();
+    if !paste_hotkey.trim().is_empty() {
+        let shortcut: Shortcut = paste_hotkey
+            .parse()
+            .map_err(|e| format!("Atajo de pegar último inválido '{}': {e}", paste_hotkey))?;
+        let app_handle = app.clone();
+        gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                // capture foreground
+                let prev = get_foreground_hwnd();
+                if let Some(state) = app_handle.try_state::<AppState>() {
+                    if let Ok(mut slot) = state.previous_hwnd.lock() {
+                        *slot = prev;
+                    }
+                }
+                let ah = app_handle.clone();
+                // run in thread to avoid blocking shortcut handler
+                thread::spawn(move || {
+                    if let Some(state) = ah.try_state::<AppState>() {
+                        let _ = paste_last(ah.clone(), state);
+                    }
+                });
+            }
+        })
+        .map_err(|e| format!("No se pudo registrar atajo pegar último: {e}"))?;
+    }
+
+    Ok(())
+}
+
+fn build_tray(app: &AppHandle) -> Result<(), String> {
+    let open_i = MenuItem::with_id(app, "open", "Abrir KeySnap", true, None::<&str>).map_err(|e| e.to_string())?;
+    let capture_i = MenuItem::with_id(app, "capture", "Captura rápida", true, None::<&str>).map_err(|e| e.to_string())?;
+    let quit_i = MenuItem::with_id(app, "quit", "Salir", true, None::<&str>).map_err(|e| e.to_string())?;
+    let menu = Menu::with_items(app, &[&open_i, &capture_i, &quit_i]).map_err(|e| e.to_string())?;
+
+    let mut builder = TrayIconBuilder::new()
+        .menu(&menu)
+        .tooltip("KeySnap")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+            "capture" => {
+                show_capture_window(app);
+            }
+            "quit" => {
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                    let _ = win.unminimize();
+                    let _ = win.set_focus();
+                }
+            }
+        });
+
+    // Use default window icon if available
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .build(),
+        )
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            // Load state
+            let config = load_config(&handle);
+            let mut history = load_history(&handle);
+            prune_history(&mut history, config.retention_days);
+            let _ = save_history_to_disk(&handle, &history);
+
+            app.manage(AppState {
+                config: Mutex::new(config.clone()),
+                history: Mutex::new(history),
+                previous_hwnd: Mutex::new(None),
+            });
+
+            // Tray
+            if let Err(e) = build_tray(&handle) {
+                eprintln!("Error creando tray: {e}");
+            }
+
+            // Shortcuts
+            if let Err(e) = register_shortcuts(&handle, &config) {
+                eprintln!("Error registrando atajos: {e}");
+            }
+
+            // Start minimized if launched by autostart
+            let args: Vec<String> = std::env::args().collect();
+            if args.iter().any(|a| a == "--minimized") {
+                if let Some(win) = handle.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Hide main window to tray on close instead of quitting
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+            // Hide capture window on close
+            if window.label() == "capture" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    let _ = window.hide();
+                    api.prevent_close();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            apply_config,
+            get_history,
+            add_history_item,
+            delete_history_item,
+            clear_history,
+            show_capture_window_cmd,
+            submit_capture,
+            copy_to_clipboard,
+            paste_last
+        ])
+        .run(tauri::generate_context!())
+        .expect("error al ejecutar KeySnap");
+}
