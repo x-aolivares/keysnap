@@ -729,43 +729,58 @@ async function renderSettings() {
     btn.addEventListener("click", () => {
       input.value = "Presiona teclas...";
       btn.textContent = "Escuchando...";
-      let lastAltTime = 0;
+      let lastModKey = "";
+      let lastModTime = 0;
+      let modTimer: number | null = null;
       const handler = (e: KeyboardEvent) => {
         e.preventDefault();
         e.stopPropagation();
-        // detect double Alt
-        if (e.key === "Alt") {
+        const ignore = ["Control","Shift","Alt","Meta"];
+        const isModifier = ignore.includes(e.key);
+
+        if (isModifier) {
           const now = Date.now();
-          if (now - lastAltTime < 500) {
-            input.value = "DoubleAlt";
+          const modName = e.key === "Alt" ? "Alt" : e.key === "Control" ? "Ctrl" : e.key === "Shift" ? "Shift" : "Meta";
+          if (lastModKey === modName && (now - lastModTime) < 500) {
+            // double tap
+            const label = modName === "Alt" ? "DoubleAlt" : modName === "Ctrl" ? "DoubleCtrl" : modName === "Shift" ? "DoubleShift" : "DoubleMeta";
+            input.value = label;
             cleanup();
             return;
           }
-          lastAltTime = now;
-          input.value = "Alt (pulsa otra vez para doble Alt)...";
+          lastModKey = modName;
+          lastModTime = now;
+          input.value = `${modName} (pulsa otra vez para doble ${modName.toLowerCase()}, o combina con otra tecla)...`;
+          // wait a bit to see if user presses a non-modifier
+          if (modTimer) window.clearTimeout(modTimer);
+          modTimer = window.setTimeout(() => { /* keep waiting, user might do double tap */ }, 500);
           return;
         }
+
+        // non-modifier: finalize combo
+        if (modTimer) { window.clearTimeout(modTimer); modTimer = null; }
         const parts: string[] = [];
         if (e.ctrlKey || e.metaKey) parts.push("CommandOrControl");
         if (e.shiftKey) parts.push("Shift");
         if (e.altKey) parts.push("Alt");
-        const key = e.key;
-        const ignore = ["Control","Shift","Alt","Meta"];
-        if (!ignore.includes(key)) {
-          const map: Record<string,string> = { " ":"Space", "Escape":"Escape", "ArrowUp":"Up", "ArrowDown":"Down", "ArrowLeft":"Left", "ArrowRight":"Right" };
-          const k = map[key] || (key.length === 1 ? key.toUpperCase() : key);
-          parts.push(k);
-          input.value = parts.join("+");
-          cleanup();
-        }
+        const map: Record<string,string> = { " ":"Space", "Escape":"Escape", "ArrowUp":"Up", "ArrowDown":"Down", "ArrowLeft":"Left", "ArrowRight":"Right" };
+        const k = map[e.key] || (e.key.length === 1 ? e.key.toUpperCase() : e.key);
+        parts.push(k);
+        input.value = parts.join("+");
+        cleanup();
       };
       const cleanup = () => {
         window.removeEventListener("keydown", handler, true);
+        if (modTimer) window.clearTimeout(modTimer);
         btn.textContent = "Capturar";
       };
       window.addEventListener("keydown", handler, true);
-      // auto-cancel after 5s
-      setTimeout(() => { if (btn.textContent === "Escuchando...") { cleanup(); if (input.value.startsWith("Presiona") || input.value.startsWith("Alt (pulsa")) input.value = configCache.hotkey; } }, 5000);
+      setTimeout(() => {
+        if (btn.textContent === "Escuchando...") {
+          cleanup();
+          if (input.value.startsWith("Presiona") || input.value.includes("pulsa otra vez")) input.value = configCache.hotkey;
+        }
+      }, 6000);
     });
   }
   captureHotkey("cfgHotkey", "btnCaptureHotkey");
