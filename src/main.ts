@@ -272,7 +272,6 @@ async function renderCapture() {
       if (!SR) {
         setStatus("no soportado");
         recHint.textContent = "Web Speech no está disponible en este WebView. Cambia el motor a SAPI en Ajustes.";
-        if (isTauri()) { try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {} }
         return;
       }
       webSpeechFinal = "";
@@ -313,7 +312,7 @@ async function renderCapture() {
         } else {
           setStatus("sin resultado");
           recHint.textContent = "No se reconoció texto.";
-          if (isTauri()) { try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {} }
+          // no mostrar ventana en flujo hotkey
         }
       };
       try {
