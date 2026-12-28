@@ -1,13 +1,892 @@
 <!doctype html>
 <html lang="es">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>KeySnap</title>
-    <link rel="stylesheet" href="/src/styles.css" />
-  </head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Voz a Texto</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --panel: #171a21;
+      --panel-2: #1e2330;
+      --panel-3: #12161d;
+      --text: #e8ecf3;
+      --muted: #9aa4b5;
+      --accent: #4f8cff;
+      --danger: #e05a5a;
+      --ok: #3fbf7f;
+      --border: #2a3140;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: radial-gradient(1200px 600px at 20% -10%, #1a2340 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; }
+    header {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 16px; margin-bottom: 20px; flex-wrap: wrap;
+    }
+    h1 { margin: 0; font-size: 28px; font-weight: 700; letter-spacing: 0.2px; }
+    .sub { margin: 6px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
+    .status {
+      display: inline-flex; align-items: center; gap: 10px; padding: 10px 14px;
+      background: var(--panel); border: 1px solid var(--border); border-radius: 999px;
+      font-size: 13px; color: var(--muted); white-space: nowrap;
+    }
+    .dot {
+      width: 10px; height: 10px; border-radius: 50%; background: #666;
+      box-shadow: 0 0 0 4px rgba(255,255,255,0.03); transition: all 0.2s ease;
+    }
+    .dot.on { background: var(--ok); box-shadow: 0 0 0 6px rgba(63,191,127,0.12); animation: pulse 1.4s infinite; }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 4px rgba(63,191,127,0.12); }
+      50% { box-shadow: 0 0 0 9px rgba(63,191,127,0.06); }
+      100% { box-shadow: 0 0 0 4px rgba(63,191,127,0.12); }
+    }
+    .grid { display: grid; grid-template-columns: 1.35fr 0.75fr; gap: 18px; }
+    @media (max-width: 980px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: rgba(23, 26, 33, 0.94); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 18px; backdrop-filter: blur(6px);
+    }
+    .card h2 {
+      margin: 0 0 12px; font-size: 13px; font-weight: 600; color: var(--muted);
+      text-transform: uppercase; letter-spacing: 0.8px;
+    }
+    .transcript {
+      width: 100%; min-height: 320px; resize: vertical; background: #0c0f14; color: var(--text);
+      border: 1px solid #2a3140; border-radius: 10px; padding: 16px; font-size: 16px;
+      line-height: 1.7; outline: none; font-family: inherit;
+    }
+    .transcript:focus { border-color: #3a4f7a; }
+    .interim { margin-top: 10px; min-height: 22px; color: #8fb3ff; font-size: 14px; line-height: 1.5; font-style: italic; }
+    .meta { margin-top: 8px; color: var(--muted); font-size: 12px; display: flex; gap: 14px; flex-wrap: wrap; }
+    .controls { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+    button {
+      appearance: none; border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      padding: 11px 16px; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer;
+      transition: all 0.15s ease; font-family: inherit;
+    }
+    button:hover { filter: brightness(1.08); }
+    button:active { transform: translateY(1px); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; min-width: 180px; }
+    button.primary.listening { background: #c94b4b; border-color: #c94b4b; }
+    button.ghost { background: transparent; }
+    button.small { padding: 7px 10px; font-size: 12px; border-radius: 8px; }
+    .field { margin-bottom: 14px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+    select, input[type="text"], textarea.rules {
+      width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0f131a; color: var(--text); font-size: 14px; font-family: inherit; outline: none;
+    }
+    select:focus, input[type="text"]:focus, textarea.rules:focus { border-color: #3a4f7a; }
+    textarea.rules { min-height: 110px; resize: vertical; line-height: 1.5; font-size: 13px; }
+    .hint {
+      margin-top: 14px; padding: 12px 14px; background: #121722; border: 1px solid #232b3a;
+      border-radius: 10px; color: var(--muted); font-size: 13px; line-height: 1.6;
+    }
+    .hint strong { color: #c9d5e8; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .small { font-size: 12px; color: var(--muted); margin-top: 10px; }
+    .kbd {
+      font-family: Consolas, ui-monospace, monospace; background: #1a2030; padding: 1px 6px;
+      border-radius: 4px; border: 1px solid #2a3345; font-size: 12px; color: #cdd7ea;
+    }
+    .tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; }
+    .tab { padding: 8px 12px; border-radius: 8px; background: transparent; border: 1px solid var(--border); color: var(--muted); font-size: 13px; }
+    .tab.active { background: #1a2335; color: var(--text); border-color: #3a4f7a; }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .history-list { display: flex; flex-direction: column; gap: 10px; max-height: 420px; overflow: auto; padding-right: 4px; }
+    .history-item {
+      background: #11151d; border: 1px solid #252c3a; border-radius: 10px; padding: 12px;
+    }
+    .history-top { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; margin-bottom: 8px; }
+    .history-time { font-size: 12px; color: var(--muted); }
+    .history-text { font-size: 14px; line-height: 1.6; color: #dce5f5; white-space: pre-wrap; word-break: break-word; }
+    .history-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+    .empty { color: var(--muted); font-size: 14px; padding: 18px 0; text-align: center; border: 1px dashed #2a3140; border-radius: 10px; }
+    .toast {
+      position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%) translateY(16px);
+      background: #1f6a45; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px;
+      opacity: 0; pointer-events: none; transition: all 0.2s ease; border: 1px solid #2a8a5a; z-index: 50;
+    }
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    .footer-note { margin-top: 18px; color: #7f8a9d; font-size: 12px; line-height: 1.6; }
+    .inline-check { display: flex; gap: 10px; align-items: flex-start; color: var(--text); font-size: 14px; margin-bottom: 10px; }
+    .inline-check input { margin-top: 3px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #1a2232; border: 1px solid #2c3650; color: #b9c7de; font-size: 11px; margin-left: 6px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Voz a texto</h1>
+        <p class="sub">Dictado en tiempo real estilo Hex (ligero): hold/toggle, historial y reglas de salida. Gratis, sin API key.</p>
+      </div>
+      <div class="status">
+        <span class="dot" id="dot"></span>
+        <span id="statusText">Listo</span>
+      </div>
+    </header>
+
+    <div class="grid">
+      <section class="card">
+        <h2>Transcripción</h2>
+        <textarea id="finalText" class="transcript" placeholder="Aquí aparecerá lo que digas... También puedes editar el texto manualmente."></textarea>
+        <div class="interim" id="interimText"></div>
+        <div class="meta">
+          <span id="statChars">0 caracteres</span>
+          <span id="statWords">0 palabras</span>
+          <span id="statLast">Última dictación: —</span>
+        </div>
+        <div class="controls">
+          <button id="toggleBtn" class="primary">Empezar a escuchar</button>
+          <button id="copyBtn">Copiar</button>
+          <button id="copyLastBtn">Copiar última</button>
+          <button id="downloadBtn">Descargar .txt</button>
+          <button id="clearBtn" class="ghost">Limpiar</button>
+        </div>
+        <p class="small">
+          Atajos: <span class="kbd">Ctrl</span> + <span class="kbd">Espacio</span> iniciar/detener ·
+          <span class="kbd">F2</span> mantener para hablar (modo hold) ·
+          <span class="kbd">Ctrl</span> + <span class="kbd">Shift</span> + <span class="kbd">C</span> copiar
+        </p>
+      </section>
+
+      <aside class="card">
+        <div class="tabs">
+          <button class="tab active" data-tab="settings">Ajustes</button>
+          <button class="tab" data-tab="rules">Salida</button>
+          <button class="tab" data-tab="history">Historial</button>
+        </div>
+
+        <div class="panel active" id="tab-settings">
+          <div class="field">
+            <label for="lang">Idioma</label>
+            <select id="lang">
+              <option value="es-PA" selected>Español (Panamá)</option>
+              <option value="es-ES">Español (España)</option>
+              <option value="es-MX">Español (México)</option>
+              <option value="es-CO">Español (Colombia)</option>
+              <option value="es-AR">Español (Argentina)</option>
+              <option value="es-US">Español (Estados Unidos)</option>
+              <option value="en-US">English (US)</option>
+              <option value="en-GB">English (UK)</option>
+              <option value="pt-BR">Português (Brasil)</option>
+              <option value="fr-FR">Français</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="customLang">Código de idioma manual (BCP-47, opcional)</label>
+            <input id="customLang" type="text" placeholder="Ej: es-419, en-US" />
+          </div>
+          <div class="field">
+            <label for="mode">Modo de dictado</label>
+            <select id="mode">
+              <option value="toggle" selected>Toggle (clic para iniciar/detener)</option>
+              <option value="hold">Hold (mantener botón o F2 para hablar)</option>
+            </select>
+          </div>
+          <label class="inline-check"><input id="autoCopy" type="checkbox" /> <span>Auto-copiar al detener la dictación</span></label>
+          <label class="inline-check"><input id="autoPunct" type="checkbox" checked /> <span>Agregar espacio automático entre frases</span></label>
+          <label class="inline-check"><input id="soundFx" type="checkbox" checked /> <span>Sonido al iniciar/detener</span></label>
+          <label class="inline-check"><input id="saveHistory" type="checkbox" checked /> <span>Guardar dictados en historial</span></label>
+
+          <div class="hint">
+            <strong>Notas:</strong>
+            <ul style="margin:8px 0 0 18px; padding:0;">
+              <li>Funciona en <strong>Edge</strong> o <strong>Chrome</strong>.</li>
+              <li>Pide permiso de micrófono la primera vez.</li>
+              <li>Usa el reconocimiento de voz del navegador (gratis). No usa modelos de OpenCode.</li>
+              <li>En modo hold: mantén presionado el botón o <span class="kbd">F2</span>.</li>
+            </ul>
+          </div>
+          <p class="footer-note">Inspirado en el flujo de Hex (Anomaly/OpenCode): dictar rápido, historial y reglas de salida. Limitación web: no puede pegar globalmente en otras apps.</p>
+        </div>
+
+        <div class="panel" id="tab-rules">
+          <div class="field">
+            <label for="rules">Reemplazos automáticos (uno por línea: <code>de => a</code>)</label>
+            <textarea id="rules" class="rules" spellcheck="false" placeholder="ejemplo:
+nueva linea => \n
+nuevo parrafo => \n\n
+punto y coma => ;"></textarea>
+          </div>
+          <div class="row" style="margin-bottom:10px;">
+            <button id="saveRulesBtn" class="small">Guardar reglas</button>
+            <button id="resetRulesBtn" class="small ghost">Restaurar ejemplo</button>
+          </div>
+          <label class="inline-check"><input id="applyRules" type="checkbox" checked /> <span>Aplicar reglas al texto dictado</span></label>
+          <div class="hint">
+            <strong>Cómo funciona:</strong> al finalizar cada frase reconocida, se aplican estos reemplazos. Útil para comandos de puntuación, nombres propios o correcciones rápidas.
+          </div>
+        </div>
+
+        <div class="panel" id="tab-history">
+          <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+            <div style="color:var(--muted); font-size:13px;">Dictados guardados <span class="pill" id="historyCount">0</span></div>
+            <div class="row" style="gap:6px;">
+              <button id="exportHistoryBtn" class="small">Exportar</button>
+              <button id="clearHistoryBtn" class="small ghost">Borrar historial</button>
+            </div>
+          </div>
+          <div id="historyList" class="history-list"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      const toggleBtn = document.getElementById('toggleBtn');
+      const copyBtn = document.getElementById('copyBtn');
+      const copyLastBtn = document.getElementById('copyLastBtn');
+      const downloadBtn = document.getElementById('downloadBtn');
+      const clearBtn = document.getElementById('clearBtn');
+      const finalText = document.getElementById('finalText');
+      const interimText = document.getElementById('interimText');
+      const statusText = document.getElementById('statusText');
+      const dot = document.getElementById('dot');
+      const langSelect = document.getElementById('lang');
+      const customLang = document.getElementById('customLang');
+      const modeSelect = document.getElementById('mode');
+      const autoPunct = document.getElementById('autoPunct');
+      const autoCopy = document.getElementById('autoCopy');
+      const soundFx = document.getElementById('soundFx');
+      const saveHistory = document.getElementById('saveHistory');
+      const applyRules = document.getElementById('applyRules');
+      const rulesArea = document.getElementById('rules');
+      const saveRulesBtn = document.getElementById('saveRulesBtn');
+      const resetRulesBtn = document.getElementById('resetRulesBtn');
+      const historyList = document.getElementById('historyList');
+      const historyCount = document.getElementById('historyCount');
+      const exportHistoryBtn = document.getElementById('exportHistoryBtn');
+      const clearHistoryBtn = document.getElementById('clearHistoryBtn');
+      const statChars = document.getElementById('statChars');
+      const statWords = document.getElementById('statWords');
+      const statLast = document.getElementById('statLast');
+      const toast = document.getElementById('toast');
+
+      const STORAGE_KEY = 'voz-a-texto-v1';
+      const DEFAULT_RULES = [
+        'nueva linea => \\n',
+        'nueva línea => \\n',
+        'nuevo parrafo => \\n\\n',
+        'nuevo párrafo => \\n\\n',
+        'punto y coma => ;',
+        'dos puntos => :',
+        'coma => ,',
+        'punto => .',
+        'signo de interrogacion => ?',
+        'signo de interrogación => ?',
+        'signo de exclamacion => !',
+        'signo de exclamación => !'
+      ].join('\n');
+
+      let recognition = null;
+      let listening = false;
+      let manualStop = false;
+      let lastDictation = '';
+      let sessionText = '';
+      let holdActive = false;
+      let audioCtx = null;
+
+      function loadState() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return { rules: DEFAULT_RULES, history: [], settings: {} };
+          const parsed = JSON.parse(raw);
+          return {
+            rules: typeof parsed.rules === 'string' ? parsed.rules : DEFAULT_RULES,
+            history: Array.isArray(parsed.history) ? parsed.history : [],
+            settings: parsed.settings && typeof parsed.settings === 'object' ? parsed.settings : {}
+          };
+        } catch (e) {
+          return { rules: DEFAULT_RULES, history: [], settings: {} };
+        }
+      }
+
+      function saveState(patch) {
+        const current = loadState();
+        const next = { ...current, ...patch };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        return next;
+      }
+
+      function getState() { return loadState(); }
+
+      function showToast(msg) {
+        toast.textContent = msg;
+        toast.classList.add('show');
+        setTimeout(() => toast.classList.remove('show'), 1800);
+      }
+
+      function setStatus(text, on) {
+        statusText.textContent = text;
+        dot.classList.toggle('on', !!on);
+      }
+
+      function getLang() {
+        const custom = customLang.value.trim();
+        return custom || langSelect.value || 'es-PA';
+      }
+
+      function updateStats() {
+        const text = finalText.value;
+        statChars.textContent = text.length + ' caracteres';
+        const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+        statWords.textContent = words + ' palabras';
+      }
+
+      function beep(kind) {
+        if (!soundFx.checked) return;
+        try {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          if (!Ctx) return;
+          if (!audioCtx) audioCtx = new Ctx();
+          if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+          const o = audioCtx.createOscillator();
+          const g = audioCtx.createGain();
+          o.type = 'sine';
+          o.frequency.value = kind === 'start' ? 660 : 360;
+          g.gain.value = 0.0001;
+          o.connect(g);
+          g.connect(audioCtx.destination);
+          const now = audioCtx.currentTime;
+          g.gain.exponentialRampToValueAtTime(0.06, now + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0001, now + 0.12);
+          o.start(now);
+          o.stop(now + 0.13);
+        } catch (e) { /* sin sonido, no pasa nada */ }
+      }
+
+      function parseRules(text) {
+        const rules = [];
+        const lines = (text || '').split(/\r?\n/);
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || trimmed.startsWith('#')) continue;
+          const idx = trimmed.indexOf('=>');
+          if (idx === -1) continue;
+          const from = trimmed.slice(0, idx).trim();
+          let to = trimmed.slice(idx + 2);
+          // Permitir \n en las reglas
+          to = to.replace(/\\n/g, '\n').replace(/\\t/g, '\t');
+          if (!from) continue;
+          rules.push({ from, to });
+        }
+        // Reglas más largas primero para evitar reemplazos parciales raros
+        rules.sort((a, b) => b.from.length - a.from.length);
+        return rules;
+      }
+
+      function escapeRegExp(s) {
+        return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      }
+
+      function applyReplacements(text) {
+        if (!applyRules.checked) return text;
+        let out = text;
+        const rules = parseRules(rulesArea.value);
+        for (const rule of rules) {
+          const re = new RegExp(escapeRegExp(rule.from), 'gi');
+          out = out.replace(re, rule.to);
+        }
+        // Limpieza de espacios antes de puntuación común
+        out = out.replace(/\s+([,.;:!?])/g, '$1');
+        return out;
+      }
+
+      function ensureSupported() {
+        if (!SpeechRecognition) {
+          setStatus('No compatible', false);
+          toggleBtn.disabled = true;
+          toggleBtn.textContent = 'No compatible';
+          interimText.textContent = 'Tu navegador no soporta la API de reconocimiento de voz. Abre este archivo con Microsoft Edge o Google Chrome.';
+          return false;
+        }
+        return true;
+      }
+
+      function buildRecognition() {
+        const r = new SpeechRecognition();
+        r.lang = getLang();
+        r.continuous = true;
+        r.interimResults = true;
+        r.maxAlternatives = 1;
+
+        r.onstart = function () {
+          listening = true;
+          toggleBtn.textContent = modeSelect.value === 'hold' ? 'Escuchando (suelta para parar)' : 'Detener';
+          toggleBtn.classList.add('listening');
+          setStatus('Escuchando...', true);
+          interimText.textContent = '';
+          beep('start');
+        };
+
+        r.onresult = function (event) {
+          let interim = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const result = event.results[i];
+            const transcript = result[0].transcript;
+            if (result.isFinal) {
+              appendFinal(transcript);
+            } else {
+              interim += transcript;
+            }
+          }
+          interimText.textContent = interim ? ('Escuchando: ' + interim) : '';
+        };
+
+        r.onerror = function (event) {
+          console.warn('Speech error:', event.error);
+          if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            setStatus('Permiso de micrófono denegado', false);
+            interimText.textContent = 'Permite el acceso al micrófono en el navegador y vuelve a intentar.';
+            manualStop = true;
+          } else if (event.error === 'no-speech') {
+            interimText.textContent = 'No se detectó voz. Sigue escuchando...';
+          } else if (event.error === 'audio-capture') {
+            setStatus('No se encontró micrófono', false);
+            interimText.textContent = 'No se detectó un micrófono. Conéctalo y vuelve a intentar.';
+            manualStop = true;
+          } else if (event.error === 'network') {
+            setStatus('Error de red', false);
+            interimText.textContent = 'Hubo un problema de red con el servicio de reconocimiento. Verifica tu conexión.';
+          } else if (event.error !== 'aborted') {
+            interimText.textContent = 'Error: ' + event.error;
+          }
+        };
+
+        r.onend = function () {
+          const wasManual = manualStop;
+          listening = false;
+          toggleBtn.textContent = modeSelect.value === 'hold' ? 'Mantener para hablar' : 'Empezar a escuchar';
+          toggleBtn.classList.remove('listening');
+          if (!wasManual && !holdActive) {
+            // Algunos navegadores cortan la sesión; reiniciamos si el usuario no la detuvo.
+            try {
+              setStatus('Reconectando...', true);
+              recognition = buildRecognition();
+              recognition.start();
+              return;
+            } catch (e) { /* caer a listo */ }
+          }
+          finalizeSession();
+          setStatus('Listo', false);
+          interimText.textContent = '';
+          beep('stop');
+        };
+
+        return r;
+      }
+
+      function appendFinal(text) {
+        let clean = (text || '').trim();
+        if (!clean) return;
+        clean = applyReplacements(clean);
+        if (!clean.trim()) return;
+        const needsSpace = autoPunct.checked && finalText.value && !/\s$/.test(finalText.value) && !/^\n/.test(clean);
+        finalText.value += (needsSpace ? ' ' : '') + clean;
+        sessionText += (sessionText && needsSpace ? ' ' : '') + clean;
+        lastDictation = clean;
+        statLast.textContent = 'Última dictación: ' + (lastDictation.length > 40 ? lastDictation.slice(0, 40) + '…' : lastDictation);
+        finalText.scrollTop = finalText.scrollHeight;
+        updateStats();
+      }
+
+      function start() {
+        if (!ensureSupported() || listening) return;
+        manualStop = false;
+        sessionText = '';
+        try {
+          recognition = buildRecognition();
+          recognition.start();
+        } catch (e) {
+          console.error(e);
+          setStatus('Error al iniciar', false);
+          interimText.textContent = 'No se pudo iniciar el reconocimiento: ' + (e && e.message ? e.message : e);
+        }
+      }
+
+      function stop() {
+        if (!listening) return;
+        manualStop = true;
+        holdActive = false;
+        try { recognition && recognition.stop(); } catch (e) {}
+      }
+
+      function finalizeSession() {
+        const text = sessionText.trim();
+        if (!text) return;
+        if (saveHistory.checked) addToHistory(text);
+        if (autoCopy.checked) copyText(text, true);
+        sessionText = '';
+      }
+
+      function copyText(text, silent) {
+        if (!text) { if (!silent) showToast('No hay texto para copiar'); return; }
+        navigator.clipboard.writeText(text).then(() => {
+          if (!silent) showToast('Copiado al portapapeles');
+        }).catch(() => {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand('copy'); if (!silent) showToast('Copiado al portapapeles'); } catch (e) {}
+          document.body.removeChild(ta);
+        });
+      }
+
+      function addToHistory(text) {
+        const state = getState();
+        const entry = {
+          id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+          text: text,
+          lang: getLang(),
+          at: new Date().toISOString()
+        };
+        state.history.unshift(entry);
+        state.history = state.history.slice(0, 100);
+        saveState({ history: state.history });
+        renderHistory();
+      }
+
+      function renderHistory() {
+        const state = getState();
+        const items = state.history || [];
+        historyCount.textContent = String(items.length);
+        if (!items.length) {
+          historyList.innerHTML = '<div class="empty">No hay dictados guardados todavía.</div>';
+          return;
+        }
+        historyList.innerHTML = items.map(item => {
+          const date = new Date(item.at);
+          const when = isNaN(date.getTime()) ? item.at : date.toLocaleString();
+          const safe = escapeHtml(item.text);
+          return '<div class="history-item">' +
+            '<div class="history-top">' +
+              '<div class="history-time">' + escapeHtml(when) + ' · ' + escapeHtml(item.lang || '') + '</div>' +
+            '</div>' +
+            '<div class="history-text">' + safe + '</div>' +
+            '<div class="history-actions">' +
+              '<button class="small" data-action="copy" data-id="' + item.id + '">Copiar</button>' +
+              '<button class="small" data-action="use" data-id="' + item.id + '">Llevar al editor</button>' +
+              '<button class="small ghost" data-action="delete" data-id="' + item.id + '">Borrar</button>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      }
+
+      function escapeHtml(s) {
+        return String(s)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function getHistoryItem(id) {
+        return (getState().history || []).find(x => x.id === id);
+      }
+
+      function persistSettings() {
+        const state = getState();
+        state.settings = {
+          lang: langSelect.value,
+          customLang: customLang.value,
+          mode: modeSelect.value,
+          autoCopy: autoCopy.checked,
+          autoPunct: autoPunct.checked,
+          soundFx: soundFx.checked,
+          saveHistory: saveHistory.checked,
+          applyRules: applyRules.checked
+        };
+        saveState({ settings: state.settings, rules: rulesArea.value });
+      }
+
+      function loadSettings() {
+        const state = getState();
+        rulesArea.value = state.rules || DEFAULT_RULES;
+        const s = state.settings || {};
+        if (s.lang) langSelect.value = s.lang;
+        if (typeof s.customLang === 'string') customLang.value = s.customLang;
+        if (s.mode) modeSelect.value = s.mode;
+        if (typeof s.autoCopy === 'boolean') autoCopy.checked = s.autoCopy;
+        if (typeof s.autoPunct === 'boolean') autoPunct.checked = s.autoPunct;
+        if (typeof s.soundFx === 'boolean') soundFx.checked = s.soundFx;
+        if (typeof s.saveHistory === 'boolean') saveHistory.checked = s.saveHistory;
+        if (typeof s.applyRules === 'boolean') applyRules.checked = s.applyRules;
+        syncModeUi();
+      }
+
+      function syncModeUi() {
+        if (modeSelect.value === 'hold') {
+          toggleBtn.textContent = listening ? 'Escuchando (suelta para parar)' : 'Mantener para hablar';
+        } else {
+          toggleBtn.textContent = listening ? 'Detener' : 'Empezar a escuchar';
+        }
+      }
+
+      // UI events
+      toggleBtn.addEventListener('click', function () {
+        if (modeSelect.value === 'hold') {
+          // En modo hold, click funciona como toggle también (accesible)
+          if (listening) { holdActive = false; stop(); } else { start(); }
+          return;
+        }
+        if (listening) stop(); else start();
+      });
+
+      // Hold-to-talk por puntero en el botón
+      function holdStart(e) {
+        if (modeSelect.value !== 'hold') return;
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault();
+        holdActive = true;
+        if (!listening) start();
+      }
+      function holdEnd(e) {
+        if (modeSelect.value !== 'hold') return;
+        if (!holdActive) return;
+        e.preventDefault();
+        holdActive = false;
+        stop();
+      }
+      toggleBtn.addEventListener('pointerdown', holdStart);
+      toggleBtn.addEventListener('pointerup', holdEnd);
+      toggleBtn.addEventListener('pointerleave', holdEnd);
+      toggleBtn.addEventListener('pointercancel', holdEnd);
+
+      copyBtn.addEventListener('click', function () {
+        copyText(finalText.value, false);
+      });
+
+      copyLastBtn.addEventListener('click', function () {
+        if (!lastDictation) { showToast('No hay última dictación'); return; }
+        copyText(lastDictation, false);
+      });
+
+      downloadBtn.addEventListener('click', function () {
+        const text = finalText.value;
+        if (!text.trim()) { showToast('No hay texto para descargar'); return; }
+        const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        const stamp = new Date().toISOString().slice(0,19).replace(/[T:]/g, '-');
+        a.href = url;
+        a.download = 'transcripcion-' + stamp + '.txt';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('Descargado');
+      });
+
+      clearBtn.addEventListener('click', function () {
+        if (finalText.value.trim() && !confirm('¿Borrar toda la transcripción?')) return;
+        finalText.value = '';
+        interimText.textContent = '';
+        updateStats();
+        showToast('Limpiado');
+      });
+
+      // Atajos de teclado
+      let f2Holding = false;
+      document.addEventListener('keydown', function (e) {
+        if (e.ctrlKey && e.code === 'Space') {
+          e.preventDefault();
+          if (listening) { holdActive = false; stop(); } else { start(); }
+          return;
+        }
+        if (e.ctrlKey && e.shiftKey && (e.key === 'C' || e.key === 'c')) {
+          e.preventDefault();
+          copyText(finalText.value, false);
+          return;
+        }
+        // Hold con F2 (sin repetir)
+        if (e.code === 'F2' && modeSelect.value === 'hold' && !e.repeat) {
+          const tag = (document.activeElement && document.activeElement.tagName) || '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+          e.preventDefault();
+          f2Holding = true;
+          holdActive = true;
+          if (!listening) start();
+        }
+      });
+      document.addEventListener('keyup', function (e) {
+        if (e.code === 'F2' && f2Holding) {
+          e.preventDefault();
+          f2Holding = false;
+          holdActive = false;
+          stop();
+        }
+      });
+
+      // Tabs
+      document.querySelectorAll('.tab').forEach(tab => {
+        tab.addEventListener('click', function () {
+          document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+          document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+          tab.classList.add('active');
+          document.getElementById('tab-' + tab.dataset.tab).classList.add('active');
+        });
+      });
+
+      // Historial acciones
+      historyList.addEventListener('click', function (e) {
+        const btn = e.target.closest('button[data-action]');
+        if (!btn) return;
+        const id = btn.getAttribute('data-id');
+        const action = btn.getAttribute('data-action');
+        const item = getHistoryItem(id);
+        if (!item) return;
+        if (action === 'copy') {
+          copyText(item.text, false);
+        } else if (action === 'use') {
+          const needsSpace = finalText.value && !/\s$/.test(finalText.value);
+          finalText.value += (needsSpace ? '\n' : '') + item.text;
+          updateStats();
+          showToast('Agregado al editor');
+        } else if (action === 'delete') {
+          const state = getState();
+          state.history = (state.history || []).filter(x => x.id !== id);
+          saveState({ history: state.history });
+          renderHistory();
+        }
+      });
+
+      exportHistoryBtn.addEventListener('click', function () {
+        const items = getState().history || [];
+        if (!items.length) { showToast('No hay historial'); return; }
+        const lines = items.slice().reverse().map(item => {
+          const when = new Date(item.at).toLocaleString();
+          return '[' + when + '] (' + (item.lang || '') + ')\n' + item.text + '\n';
+        });
+        const blob = new Blob([lines.join('\n---\n\n')], { type: 'text/plain;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'historial-dictados.txt';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showToast('Historial exportado');
+      });
+
+      clearHistoryBtn.addEventListener('click', function () {
+        const state = getState();
+        if (!(state.history || []).length) { showToast('El historial ya está vacío'); return; }
+        if (!confirm('¿Borrar todo el historial de dictados?')) return;
+        saveState({ history: [] });
+        renderHistory();
+        showToast('Historial borrado');
+      });
+
+      saveRulesBtn.addEventListener('click', function () {
+        persistSettings();
+        showToast('Reglas guardadas');
+      });
+      resetRulesBtn.addEventListener('click', function () {
+        rulesArea.value = DEFAULT_RULES;
+        persistSettings();
+        showToast('Reglas restauradas');
+      });
+
+      // Persistir ajustes
+      [langSelect, customLang, modeSelect, autoCopy, autoPunct, soundFx, saveHistory, applyRules].forEach(el => {
+        el.addEventListener('change', function () {
+          persistSettings();
+          if (el === modeSelect) syncModeUi();
+          if ((el === langSelect || el === customLang) && listening) { stop(); setTimeout(start, 250); }
+        });
+      });
+      rulesArea.addEventListener('blur', persistSettings);
+      finalText.addEventListener('input', updateStats);
+
+      // Init
+      loadSettings();
+      renderHistory();
+      updateStats();
+      ensureSupported();
+
+      // --- Puente Tauri (desktop) ---
+      const isTauri = () => !!(window.__TAURI__ && window.__TAURI__.core);
+      if (isTauri()) {
+        const { invoke } = window.__TAURI__.core;
+        const { listen } = window.__TAURI__.event;
+        const { getCurrentWindow } = window.__TAURI__.window;
+
+        // Reemplazar finalizeSession para pegar en app activa + guardar historial via Rust
+        const _origFinalize = finalizeSession;
+        finalizeSession = async function() {
+          const text = sessionText.trim();
+          if (!text) {
+            try { await invoke('set_recording_state', { value: false }); } catch {}
+            sessionText = '';
+            return;
+          }
+          sessionText = '';
+          try {
+            // Guarda en historial y pega en la ventana activa (Rust)
+            await invoke('submit_capture', { text: text, mode: 'pasted' });
+            finalText.value = '';
+            updateStats();
+            try { await invoke('set_recording_state', { value: false }); } catch {}
+            try { await getCurrentWindow().hide(); } catch {}
+            showToast('Pegado');
+          } catch (e) {
+            console.error(e);
+            // fallback local
+            if (saveHistory.checked) addToHistory(text);
+            copyText(text, true);
+            try { await invoke('set_recording_state', { value: false }); } catch {}
+            showToast('Guardado en historial (no se pudo pegar)');
+          }
+        };
+
+        // Atajos globales desde Rust (doble Alt)
+        listen('start-recording', async () => {
+          if (!listening) {
+            // mostrar HUD/ventana principal si está oculta
+            try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {}
+            start();
+          }
+        });
+        listen('stop-recording', async () => {
+          if (listening) {
+            stop();
+          } else {
+            try { await invoke('set_recording_state', { value: false }); } catch {}
+          }
+        });
+
+        // Cuando la ventana se oculta/muestra, mantener estado limpio
+        try {
+          getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+            if (focused) { /* nada */ }
+          });
+        } catch {}
+
+        // Mostrar ventana principal al inicio (es la app)
+        // (main ya es visible por config)
+      }
+    })();
+  </script>
+</body>
 </html>

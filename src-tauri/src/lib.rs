@@ -193,12 +193,10 @@ fn show_capture_window(app: &AppHandle) {
             *slot = prev;
         }
     }
-    if let Some(win) = app.get_webview_window("capture") {
-        let _ = win.center();
+    if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
+        let _ = win.unminimize();
         let _ = win.set_focus();
-        // tell frontend to focus input
-        let _ = win.emit("capture-shown", ());
     }
 }
 
@@ -212,9 +210,10 @@ fn trigger_capture_hotkey(app: &AppHandle) {
                 *slot = prev;
             }
         }
-        // show small HUD so webview is active (required for Web Speech / mic)
-        if let Some(win) = app.get_webview_window("capture") {
+        // show main window (HUD) so webview is active
+        if let Some(win) = app.get_webview_window("main") {
             let _ = win.show();
+            let _ = win.unminimize();
             let _ = win.set_focus();
         }
         IS_RECORDING.store(true, Ordering::SeqCst);
