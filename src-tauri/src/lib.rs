@@ -201,6 +201,18 @@ fn show_capture_window(app: &AppHandle) {
     }
 }
 
+fn trigger_capture_hotkey(app: &AppHandle) {
+    // capture foreground before toggling recording (do NOT show window)
+    let prev = get_foreground_hwnd();
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut slot) = state.previous_hwnd.lock() {
+            *slot = prev;
+        }
+    }
+    // emit event to hidden capture window; frontend handles start/stop
+    let _ = app.emit("start-recording", ());
+}
+
 fn hide_capture_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("capture") {
         let _ = win.hide();
@@ -540,8 +552,7 @@ fn start_double_alt_hook(app: AppHandle) {
                                     let app = app.clone();
                                     // run on tauri thread context is not required for show_capture_window
                                     std::thread::spawn(move || {
-                                        show_capture_window(&app);
-                                        let _ = app.emit("start-recording", ());
+                                        trigger_capture_hotkey(&app);
                                     });
                                 }
                             }
@@ -597,8 +608,7 @@ fn register_shortcuts(app: &AppHandle, config: &Config) -> Result<(), String> {
                             *slot = prev;
                         }
                     }
-                    show_capture_window(&app_handle);
-                    let _ = app_handle.emit("start-recording", ());
+                    trigger_capture_hotkey(&app_handle);
                 }
             })
             .map_err(|e| format!("No se pudo registrar atajo de captura: {e}"))?;

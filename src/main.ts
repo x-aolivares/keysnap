@@ -180,6 +180,21 @@ async function renderCapture() {
   let recording = false;
   let sampleRate = 16000;
 
+  function beep(freq=880, dur=0.08) {
+    try {
+      const Ctx = (window.AudioContext || (window as any).webkitAudioContext);
+      const ctx = new Ctx();
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = "sine"; o.frequency.value = freq;
+      g.gain.value = 0.04;
+      o.connect(g); g.connect(ctx.destination);
+      const now = ctx.currentTime;
+      o.start(now); o.stop(now + dur);
+      setTimeout(() => { try { ctx.close(); } catch {} }, 500);
+    } catch {}
+  }
+
   function setStatus(text: string, busy=false) {
     statusEl.textContent = text;
     statusEl.style.background = busy ? "#fdeceb" : "";
@@ -267,6 +282,7 @@ async function renderCapture() {
       btnStop.disabled = false;
       setStatus("grabando...", true);
       recHint.textContent = "Escuchando… habla ahora.";
+      beep(880, 0.09);
     } catch (e) {
       console.error(e);
       setStatus("error de micrófono");
@@ -287,7 +303,7 @@ async function renderCapture() {
     audioCtx = null; processor = null; sourceNode = null; mediaStream = null;
     if (ctx) try { await ctx.close(); } catch {}
 
-    if (!transcribe) { setStatus("listo"); recHint.textContent = "Grabación cancelada."; return; }
+    if (!transcribe) { setStatus("listo"); recHint.textContent = "Grabación cancelada."; beep(440,0.06); return; }
 
     const total = chunks.reduce((a, c) => a + c.length, 0);
     const merged = new Float32Array(total);
@@ -302,6 +318,7 @@ async function renderCapture() {
 
     setStatus("transcribiendo...");
     recHint.textContent = "Convirtiendo audio a texto con el motor local de Windows…";
+    beep(660, 0.07);
     try {
       const wav = encodeWav(merged, sampleRate);
       const b64 = arrayBufferToBase64(wav);
