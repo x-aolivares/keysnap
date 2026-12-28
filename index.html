@@ -117,6 +117,31 @@
     .mic-row{display:flex;gap:8px;align-items:flex-end}
     .mic-row select{flex:1}
     .mic-row button{white-space:nowrap}
+
+    /* Dark mode */
+    body.dark{
+      --bg:#141615;
+      --panel:#1c1f1e;
+      --panel-2:#181b1a;
+      --ink:#e7e7e4;
+      --muted:#a3a5a1;
+      --line:#2d3230;
+      --accent:#4ea48a;
+      --accent-soft:#1f332d;
+      --danger:#d46a60;
+    }
+    body.dark .transcript{background:#181b1a;color:var(--ink)}
+    body.dark select, body.dark input[type="text"], body.dark textarea.rules{background:#181b1a;color:var(--ink)}
+    body.dark button{background:#202322;color:var(--ink);border-color:var(--line)}
+    body.dark button:hover{background:#262a28}
+    body.dark button.primary{background:var(--accent);border-color:var(--accent);color:#0f1513}
+    body.dark button.primary.listening{background:#c45b52;border-color:#c45b52;color:#fff}
+    body.dark .tab.active{color:#9fd7c4}
+    body.dark .kbd{background:#252827;color:#cfcfcb;border-color:#3a3f3d}
+    body.dark .hint{background:#181b1a;border-color:#2a2e2c}
+    body.dark .empty{background:#181b1a}
+    body.dark .history-item{background:#181b1a}
+    .theme-btn{min-width:auto;padding:10px 12px}
   </style>
 </head>
 <body>
@@ -129,9 +154,12 @@
           <p class="sub">Transcribe con tu micrófono. Pulsa el botón y habla; el texto aparecerá abajo.</p>
         </div>
       </div>
-      <div class="status">
-        <span id="statusDot" class="dot"></span>
-        <span id="statusText">Listo</span>
+      <div style="display:flex;gap:10px;align-items:center">
+        <button id="themeBtn" class="theme-btn" type="button" title="Cambiar tema">◐</button>
+        <div class="status">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText">Listo</span>
+        </div>
       </div>
     </header>
 
@@ -636,17 +664,18 @@
         syncModeUi();
       }
 
-      async function refreshMics() {
+      async function refreshMics(requestPermission) {
         if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
           micHint.textContent = 'Este navegador no permite listar dispositivos de audio.';
           return;
         }
-        try {
-          // pedir permiso una vez para obtener etiquetas
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          stream.getTracks().forEach(t => t.stop());
-        } catch (e) {
-          // seguir intentando listar (puede mostrar sin etiquetas)
+        if (requestPermission) {
+          try {
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            stream.getTracks().forEach(t => t.stop());
+          } catch (e) {
+            // seguir intentando listar (puede mostrar sin etiquetas)
+          }
         }
         try {
           const devices = await navigator.mediaDevices.enumerateDevices();
@@ -654,14 +683,17 @@
           const current = (getState().settings || {}).micDeviceId || '';
           micSelect.innerHTML = '<option value="">Predeterminado del sistema</option>' +
             mics.map((m, i) => {
-              const label = m.label || ('Micrófono ' + (i+1));
+              const label = m.label || ('Microfono ' + (i+1));
               return '<option value="' + escapeHtml(m.deviceId) + '"' + (m.deviceId === current ? ' selected' : '') + '>' + escapeHtml(label) + '</option>';
             }).join('');
-          micHint.textContent = mics.length
-            ? ('Se detectaron ' + mics.length + ' micrófono(s). Nota: la API de reconocimiento del navegador usa el micrófono predeterminado del sistema.')
-            : 'No se detectaron micrófonos.';
+          if (mics.length) {
+            const hasLabels = mics.some(m => m.label);
+            micHint.textContent = 'Se detectaron ' + mics.length + ' microfono(s).' + (hasLabels ? '' : ' Pulsa "Actualizar" para ver los nombres.') + ' Nota: el reconocimiento del navegador usa el microfono predeterminado del sistema.';
+          } else {
+            micHint.textContent = 'No se detectaron microfonos. Pulsa "Actualizar" y permite el permiso.';
+          }
         } catch (e) {
-          micHint.textContent = 'No se pudo listar micrófonos: ' + (e && e.message ? e.message : e);
+          micHint.textContent = 'No se pudo listar microfonos: ' + (e && e.message ? e.message : e);
         }
       }
 
@@ -840,7 +872,7 @@
       });
 
       // Persistir ajustes
-      if (refreshMicsBtn) refreshMicsBtn.addEventListener('click', refreshMics);
+      if (refreshMicsBtn) refreshMicsBtn.addEventListener('click', () => refreshMics(true));
       if (micSelect) micSelect.addEventListener('change', persistSettings);
 
       [langSelect, customLang, modeSelect, autoCopy, autoPunct, soundFx, saveHistory, applyRules].forEach(el => {
@@ -853,12 +885,26 @@
       rulesArea.addEventListener('blur', persistSettings);
       finalText.addEventListener('input', updateStats);
 
+      // Theme
+      const themeBtn = document.getElementById('themeBtn');
+      function applyTheme(theme) {
+        document.body.classList.toggle('dark', theme === 'dark');
+        if (themeBtn) themeBtn.textContent = theme === 'dark' ? '☀' : '◐';
+      }
+      const savedTheme = localStorage.getItem('keysnap-theme') || 'light';
+      applyTheme(savedTheme);
+      if (themeBtn) themeBtn.addEventListener('click', () => {
+        const next = document.body.classList.contains('dark') ? 'light' : 'dark';
+        localStorage.setItem('keysnap-theme', next);
+        applyTheme(next);
+      });
+
       // Init
       loadSettings();
       renderHistory();
       updateStats();
       ensureSupported();
-      refreshMics();
+      refreshMics(false);
     })();
   
   </script>
