@@ -335,7 +335,10 @@ fn submit_capture(app: AppHandle, state: State<'_, AppState>, text: String, mode
         }
         // give target window a moment to gain focus
         thread::sleep(Duration::from_millis(120));
-        simulate_paste()?;
+        if let Err(e) = simulate_paste() {
+            eprintln!("No se pudo simular pegado: {e}. El texto quedó en portapapeles e historial.");
+            // no fallar: ya está en portapapeles e historial
+        }
     }
 
     // notify main window to refresh

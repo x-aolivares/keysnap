@@ -344,6 +344,9 @@ async function renderCapture() {
       console.error(e);
       setStatus("error");
       recHint.textContent = String(e?.message || e || "Error al transcribir");
+      beep(220, 0.12);
+      // mostrar ventana para que el usuario vea el error
+      if (isTauri()) { try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {} }
       toast("Error al transcribir");
     }
   }
