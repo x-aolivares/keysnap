@@ -3,10 +3,14 @@ use serde::{Deserialize, Serialize};
 use std::{
     fs,
     path::PathBuf,
-    sync::Mutex,
+    sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
     thread,
     time::Duration,
 };
+
+static DOUBLE_ALT_ENABLED: AtomicBool = AtomicBool::new(false);
+static LAST_ALT_PRESS_MS: AtomicU64 = AtomicU64::new(0);
+
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -485,30 +489,108 @@ fn paste_last(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> 
     Ok(())
 }
 
+static APP_HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "windows")]
+fn start_double_alt_hook(app: AppHandle) {
+    let _ = APP_HANDLE.set(app.clone());
+    // only start once
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(|| {
+        use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CallNextHookEx, GetMessageW, SetWindowsHookExW, KBDLLHOOKSTRUCT, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+        };
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_LMENU, VK_RMENU, VK_MENU};
+
+        unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+            unsafe {
+                if code >= 0 && DOUBLE_ALT_ENABLED.load(Ordering::SeqCst) {
+                    let msg = wparam as u32;
+                    if msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN {
+                        let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+                        let vk = kb.vkCode as u16;
+                        if vk == VK_MENU as u16 || vk == VK_LMENU || vk == VK_RMENU {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_millis() as u64;
+                            let last = LAST_ALT_PRESS_MS.load(Ordering::SeqCst);
+                            LAST_ALT_PRESS_MS.store(now, Ordering::SeqCst);
+                            if now.saturating_sub(last) < 450 {
+                                LAST_ALT_PRESS_MS.store(0, Ordering::SeqCst);
+                                if let Some(app) = APP_HANDLE.get() {
+                                    let app = app.clone();
+                                    // run on tauri thread context is not required for show_capture_window
+                                    std::thread::spawn(move || {
+                                        show_capture_window(&app);
+                                        let _ = app.emit("start-recording", ());
+                                    });
+                                }
+                            }
+                        } else {
+                            // any other key resets double-alt sequence
+                            LAST_ALT_PRESS_MS.store(0, Ordering::SeqCst);
+                        }
+                    }
+                }
+                CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+            }
+        }
+
+        unsafe {
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(hook_proc), std::ptr::null_mut(), 0);
+            if hook.is_null() {
+                eprintln!("No se pudo instalar hook de teclado para DoubleAlt");
+                return;
+            }
+            let mut msg = std::mem::zeroed();
+            while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                // message loop keeps hook alive
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn start_double_alt_hook(_app: AppHandle) {}
+
 fn register_shortcuts(app: &AppHandle, config: &Config) -> Result<(), String> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
 
     // Capture hotkey
-    let capture_hotkey = config.hotkey.clone();
-    if !capture_hotkey.trim().is_empty() {
-        let shortcut: Shortcut = capture_hotkey
-            .parse()
-            .map_err(|e| format!("Atajo de captura inválido '{}': {e}", capture_hotkey))?;
-        let app_handle = app.clone();
-        gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                // store foreground window before showing ours
-                let prev = get_foreground_hwnd();
-                if let Some(state) = app_handle.try_state::<AppState>() {
-                    if let Ok(mut slot) = state.previous_hwnd.lock() {
-                        *slot = prev;
+    let capture_hotkey = config.hotkey.trim().to_string();
+    if !capture_hotkey.is_empty() {
+        if capture_hotkey.eq_ignore_ascii_case("DoubleAlt") {
+            DOUBLE_ALT_ENABLED.store(true, Ordering::SeqCst);
+            start_double_alt_hook(app.clone());
+        } else {
+            DOUBLE_ALT_ENABLED.store(false, Ordering::SeqCst);
+            let shortcut: Shortcut = capture_hotkey
+                .parse()
+                .map_err(|e| format!("Atajo de captura inválido '{}': {e}", capture_hotkey))?;
+            let app_handle = app.clone();
+            gs.on_shortcut(shortcut, move |_app, _shortcut, event| {
+                if event.state == ShortcutState::Pressed {
+                    // store foreground window before showing ours
+                    let prev = get_foreground_hwnd();
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        if let Ok(mut slot) = state.previous_hwnd.lock() {
+                            *slot = prev;
+                        }
                     }
+                    show_capture_window(&app_handle);
+                    let _ = app_handle.emit("start-recording", ());
                 }
-                show_capture_window(&app_handle);
-            }
-        })
-        .map_err(|e| format!("No se pudo registrar atajo de captura: {e}"))?;
+            })
+            .map_err(|e| format!("No se pudo registrar atajo de captura: {e}"))?;
+        }
+    } else {
+        DOUBLE_ALT_ENABLED.store(false, Ordering::SeqCst);
     }
 
     // Paste-last hotkey

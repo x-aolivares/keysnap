@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { listen } from "@tauri-apps/api/event";
 
 type View = "home" | "history" | "output" | "replacements" | "settings";
 
@@ -23,7 +24,7 @@ type Config = {
 };
 
 const DEFAULT_CONFIG: Config = {
-  hotkey: "CommandOrControl+Shift+Space",
+  hotkey: "DoubleAlt",
   pasteLastHotkey: "CommandOrControl+Shift+V",
   retentionDays: 7,
   autostart: false,
@@ -308,9 +309,11 @@ async function renderCapture() {
         const text = await tauriInvoke<string>("transcribe_wav_base64", { wavBase64: b64, language: cfg.language || "es-ES" });
         if (text && text.trim()) {
           input.value = (input.value.trim() ? input.value.trimEnd() + " " : "") + text.trim();
-          setStatus("listo");
-          recHint.textContent = "Texto reconocido. Puedes editarlo y pegarlo.";
-          input.focus();
+          setStatus("pegando...");
+          recHint.textContent = "Texto reconocido. Pegando...";
+          // Auto-paste (flujo tipo Hex)
+          await submit("pasted");
+          return;
         } else {
           setStatus("sin resultado");
           recHint.textContent = "No se reconoció texto.";
@@ -362,7 +365,22 @@ async function renderCapture() {
     try {
       const win = getCurrentWindow();
       await win.onFocusChanged(({ payload: focused }) => { if (focused) { input.focus(); } });
+      await listen("start-recording", async () => {
+        if (!recording) {
+          input.value = "";
+          await startRecording();
+        } else {
+          // second trigger while recording => stop and transcribe
+          await stopRecording(true);
+        }
+      });
     } catch { /* noop */ }
+  }
+
+  // If opened directly and auto-record is desired, allow query param
+  const params = new URLSearchParams(location.search);
+  if (params.get("autorecord") === "1") {
+    setTimeout(() => { void startRecording(); }, 300);
   }
 }
 
@@ -650,16 +668,22 @@ async function renderSettings() {
         <div class="setting-row">
           <div>
             <div class="set-name">Atajo de captura / dictado</div>
-            <div class="set-desc">Atajo global para abrir el overlay. Formato Tauri, ej: <code>CommandOrControl+Shift+Space</code>.</div>
+            <div class="set-desc">Presiona "Capturar" y luego pulsa la combinación que quieras (ej. doble Alt). La app la detecta sola.</div>
           </div>
-          <input class="text-input" id="cfgHotkey" value="${escapeHtml(configCache.hotkey)}" />
+          <div style="display:flex;gap:8px;align-items:center">
+            <input class="text-input" id="cfgHotkey" value="${escapeHtml(configCache.hotkey)}" readonly placeholder="Presiona Capturar..." />
+            <button class="btn small" id="btnCaptureHotkey" type="button">Capturar</button>
+          </div>
         </div>
         <div class="setting-row">
           <div>
             <div class="set-name">Atajo de pegar último</div>
-            <div class="set-desc">Pega la última captura guardada en el historial.</div>
+            <div class="set-desc">Presiona "Capturar" y pulsa la combinación.</div>
           </div>
-          <input class="text-input" id="cfgPasteLast" value="${escapeHtml(configCache.pasteLastHotkey)}" />
+          <div style="display:flex;gap:8px;align-items:center">
+            <input class="text-input" id="cfgPasteLast" value="${escapeHtml(configCache.pasteLastHotkey)}" readonly placeholder="Presiona Capturar..." />
+            <button class="btn small" id="btnCaptureHotkey2" type="button">Capturar</button>
+          </div>
         </div>
         <div class="setting-row">
           <div>
@@ -697,6 +721,55 @@ async function renderSettings() {
       </div>
     </div>
   `);
+
+  function captureHotkey(inputId: string, btnId: string) {
+    const input = document.getElementById(inputId) as HTMLInputElement;
+    const btn = document.getElementById(btnId) as HTMLButtonElement;
+    if (!input || !btn) return;
+    btn.addEventListener("click", () => {
+      input.value = "Presiona teclas...";
+      btn.textContent = "Escuchando...";
+      let lastAltTime = 0;
+      const handler = (e: KeyboardEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        // detect double Alt
+        if (e.key === "Alt") {
+          const now = Date.now();
+          if (now - lastAltTime < 500) {
+            input.value = "DoubleAlt";
+            cleanup();
+            return;
+          }
+          lastAltTime = now;
+          input.value = "Alt (pulsa otra vez para doble Alt)...";
+          return;
+        }
+        const parts: string[] = [];
+        if (e.ctrlKey || e.metaKey) parts.push("CommandOrControl");
+        if (e.shiftKey) parts.push("Shift");
+        if (e.altKey) parts.push("Alt");
+        const key = e.key;
+        const ignore = ["Control","Shift","Alt","Meta"];
+        if (!ignore.includes(key)) {
+          const map: Record<string,string> = { " ":"Space", "Escape":"Escape", "ArrowUp":"Up", "ArrowDown":"Down", "ArrowLeft":"Left", "ArrowRight":"Right" };
+          const k = map[key] || (key.length === 1 ? key.toUpperCase() : key);
+          parts.push(k);
+          input.value = parts.join("+");
+          cleanup();
+        }
+      };
+      const cleanup = () => {
+        window.removeEventListener("keydown", handler, true);
+        btn.textContent = "Capturar";
+      };
+      window.addEventListener("keydown", handler, true);
+      // auto-cancel after 5s
+      setTimeout(() => { if (btn.textContent === "Escuchando...") { cleanup(); if (input.value.startsWith("Presiona") || input.value.startsWith("Alt (pulsa")) input.value = configCache.hotkey; } }, 5000);
+    });
+  }
+  captureHotkey("cfgHotkey", "btnCaptureHotkey");
+  captureHotkey("cfgPasteLast", "btnCaptureHotkey2");
 
   document.getElementById("btnSaveSettings")?.addEventListener("click", async () => {
     const micSel = document.getElementById("cfgMic") as HTMLSelectElement;
