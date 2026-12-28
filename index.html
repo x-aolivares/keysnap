@@ -824,68 +824,6 @@ punto y coma => ;"></textarea>
       renderHistory();
       updateStats();
       ensureSupported();
-
-      // --- Puente Tauri (desktop) ---
-      const isTauri = () => !!(window.__TAURI__ && window.__TAURI__.core);
-      if (isTauri()) {
-        const { invoke } = window.__TAURI__.core;
-        const { listen } = window.__TAURI__.event;
-        const { getCurrentWindow } = window.__TAURI__.window;
-
-        // Reemplazar finalizeSession para pegar en app activa + guardar historial via Rust
-        const _origFinalize = finalizeSession;
-        finalizeSession = async function() {
-          const text = sessionText.trim();
-          if (!text) {
-            try { await invoke('set_recording_state', { value: false }); } catch {}
-            sessionText = '';
-            return;
-          }
-          sessionText = '';
-          try {
-            // Guarda en historial y pega en la ventana activa (Rust)
-            await invoke('submit_capture', { text: text, mode: 'pasted' });
-            finalText.value = '';
-            updateStats();
-            try { await invoke('set_recording_state', { value: false }); } catch {}
-            try { await getCurrentWindow().hide(); } catch {}
-            showToast('Pegado');
-          } catch (e) {
-            console.error(e);
-            // fallback local
-            if (saveHistory.checked) addToHistory(text);
-            copyText(text, true);
-            try { await invoke('set_recording_state', { value: false }); } catch {}
-            showToast('Guardado en historial (no se pudo pegar)');
-          }
-        };
-
-        // Atajos globales desde Rust (doble Alt)
-        listen('start-recording', async () => {
-          if (!listening) {
-            // mostrar HUD/ventana principal si está oculta
-            try { await getCurrentWindow().show(); await getCurrentWindow().setFocus(); } catch {}
-            start();
-          }
-        });
-        listen('stop-recording', async () => {
-          if (listening) {
-            stop();
-          } else {
-            try { await invoke('set_recording_state', { value: false }); } catch {}
-          }
-        });
-
-        // Cuando la ventana se oculta/muestra, mantener estado limpio
-        try {
-          getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-            if (focused) { /* nada */ }
-          });
-        } catch {}
-
-        // Mostrar ventana principal al inicio (es la app)
-        // (main ya es visible por config)
-      }
     })();
   </script>
 </body>
