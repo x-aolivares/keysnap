@@ -482,11 +482,12 @@ async function renderCapture() {
 
   const submit = async (mode: "pasted" | "copied") => {
     const text = input.value;
-    if (!text.trim()) { await closeWindow(); return; }
+    if (!text.trim()) { if (isTauri()) { try { await tauriInvoke("set_recording_state", { value: false }); } catch {} } await closeWindow(); return; }
     if (isTauri()) {
       try {
         await tauriInvoke("submit_capture", { text, mode });
         input.value = "";
+        try { await tauriInvoke("set_recording_state", { value: false }); } catch {}
         await getCurrentWindow().hide();
         return;
       } catch (e) {
@@ -496,6 +497,7 @@ async function renderCapture() {
     }
     await addHistory(text, mode, "Navegador (preview)");
     input.value = "";
+    try { if (isTauri()) await tauriInvoke("set_recording_state", { value: false }); } catch {}
     toast(mode === "pasted" ? "Captura guardada (preview)" : "Copiado (preview)");
     await closeWindow();
   };
@@ -518,10 +520,13 @@ async function renderCapture() {
         if (!recording) {
           input.value = "";
           await startRecording();
-        } else {
-          // second trigger while recording => stop and transcribe
+        }
+      });
+      await listen("stop-recording", async () => {
+        if (recording) {
           await stopRecording(true);
         }
+        try { await tauriInvoke("set_recording_state", { value: false }); } catch {}
       });
     } catch { /* noop */ }
   }

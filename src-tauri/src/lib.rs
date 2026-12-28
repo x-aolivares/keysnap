@@ -10,6 +10,7 @@ use std::{
 
 static DOUBLE_ALT_ENABLED: AtomicBool = AtomicBool::new(false);
 static LAST_ALT_PRESS_MS: AtomicU64 = AtomicU64::new(0);
+static IS_RECORDING: AtomicBool = AtomicBool::new(false);
 
 use tauri::{
     menu::{Menu, MenuItem},
@@ -202,15 +203,21 @@ fn show_capture_window(app: &AppHandle) {
 }
 
 fn trigger_capture_hotkey(app: &AppHandle) {
-    // capture foreground before toggling recording (do NOT show window)
-    let prev = get_foreground_hwnd();
-    if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(mut slot) = state.previous_hwnd.lock() {
-            *slot = prev;
+    let was_recording = IS_RECORDING.load(Ordering::SeqCst);
+    if !was_recording {
+        // capture foreground before starting
+        let prev = get_foreground_hwnd();
+        if let Some(state) = app.try_state::<AppState>() {
+            if let Ok(mut slot) = state.previous_hwnd.lock() {
+                *slot = prev;
+            }
         }
+        IS_RECORDING.store(true, Ordering::SeqCst);
+        let _ = app.emit("start-recording", ());
+    } else {
+        IS_RECORDING.store(false, Ordering::SeqCst);
+        let _ = app.emit("stop-recording", ());
     }
-    // emit event to hidden capture window; frontend handles start/stop
-    let _ = app.emit("start-recording", ());
 }
 
 fn hide_capture_window(app: &AppHandle) {
@@ -481,6 +488,11 @@ Write-Output ('__KEYSNAP_OK__:' + $sb.ToString())
         return Err(format!("Error de reconocimiento: {stderr}"));
     }
     Err("No se obtuvo resultado del motor de reconocimiento.".into())
+}
+
+#[tauri::command]
+fn set_recording_state(value: bool) {
+    IS_RECORDING.store(value, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -778,7 +790,8 @@ pub fn run() {
             paste_last,
             transcribe_wav_base64,
             suspend_shortcuts,
-            resume_shortcuts
+            resume_shortcuts,
+            set_recording_state
         ])
         .run(tauri::generate_context!())
         .expect("error al ejecutar KeySnap");
