@@ -212,6 +212,11 @@ fn trigger_capture_hotkey(app: &AppHandle) {
                 *slot = prev;
             }
         }
+        // show small HUD so webview is active (required for Web Speech / mic)
+        if let Some(win) = app.get_webview_window("capture") {
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
         IS_RECORDING.store(true, Ordering::SeqCst);
         let _ = app.emit("start-recording", ());
     } else {
