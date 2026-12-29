@@ -553,7 +553,8 @@
         if (!text) return;
         if (saveHistory.checked) addToHistory(text);
         if (autoCopy.checked) {
-          copyText(text, true);
+          // Copia TODO el contenido del recuadro (no solo la última sesión)
+          copyText(finalText.value, true);
           showToast('Listo: texto copiado al portapapeles');
         } else {
           showToast('Listo: dictado procesado');
