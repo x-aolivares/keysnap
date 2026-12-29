@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="es">
 <head>
   <meta charset="utf-8" />
@@ -175,6 +175,7 @@
         <div class="controls">
           <button id="toggleBtn" class="primary">Empezar a escuchar</button>
           <button id="copyBtn">Copiar</button>
+          <button id="copyLastBtn" class="ghost">Copiar última</button>
           <button id="clearBtn" class="ghost">Limpiar</button>
           <button id="downloadBtn" class="ghost">Descargar .txt</button>
         </div>
@@ -223,7 +224,7 @@
             </select>
           </div>
           <div class="field">
-            <label class="row"><input id="autoCopy" type="checkbox" /> Copiar automáticamente al detener</label>
+            <label class="row"><input id="autoCopy" type="checkbox" checked /> Copiar automáticamente al detener (recomendado)</label>
           </div>
           <div class="field">
             <label class="row"><input id="autoPunct" type="checkbox" checked /> Agregar espacio automático entre frases</label>
@@ -235,19 +236,21 @@
             <label class="row"><input id="saveHistory" type="checkbox" checked /> Guardar dictados en historial (local)</label>
           </div>
           <div class="field">
-            <label class="row"><input id="applyRules" type="checkbox" checked /> Aplicar reglas de reemplazo</label>
+            <label class="row"><input id="applyRules" type="checkbox" /> Aplicar reglas de reemplazo (desactivado por defecto)</label>
           </div>
           <div class="hint">
             <strong>Consejos:</strong><br>
-            • Funciona mejor en <strong>Edge</strong> o <strong>Chrome</strong>.<br>
-            • El reconocimiento usa el servicio de voz del navegador (requiere conexión).<br>
-            • Atajo: <span class="kbd">Ctrl</span> + <span class="kbd">Espacio</span> para iniciar/detener.
+            - Funciona mejor en <strong>Edge</strong> o <strong>Chrome</strong>.<br>
+            - El reconocimiento usa el servicio de voz del navegador (requiere conexión).<br>
+            - Atajo: <span class="kbd">Ctrl</span> + <span class="kbd">Espacio</span> para iniciar/detener.<br>
+            - También puedes hacer <strong>doble toque en Alt</strong> para iniciar/detener (mientras esta pestaña tenga foco).<br>
+            - Al detener, el texto se copia al portapapeles (si la opción está activa) y suena una señal.
           </div>
         </div>
 
         <div id="tab-historial" class="panel">
           <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
-            <div class="small">Se guarda solo en este navegador (localStorage).</div>
+            <div class="small">Se guarda solo en este navegador (localStorage). Total: <span id="historyCount">0</span></div>
             <div class="row">
               <button id="exportHistoryBtn" class="small">Exportar</button>
               <button id="clearHistoryBtn" class="small ghost">Borrar todo</button>
@@ -284,16 +287,16 @@
       const finalText = document.getElementById('finalText');
       const interimText = document.getElementById('interimText');
       const statusText = document.getElementById('statusText');
-      const dot = document.getElementById('dot');
-      const langSelect = document.getElementById('lang');
+      const dot = document.getElementById('statusDot');
+      const langSelect = document.getElementById('langSelect');
       const customLang = document.getElementById('customLang');
-      const modeSelect = document.getElementById('mode');
+      const modeSelect = document.getElementById('modeSelect');
       const autoPunct = document.getElementById('autoPunct');
       const autoCopy = document.getElementById('autoCopy');
       const soundFx = document.getElementById('soundFx');
       const saveHistory = document.getElementById('saveHistory');
       const applyRules = document.getElementById('applyRules');
-      const rulesArea = document.getElementById('rules');
+      const rulesArea = document.getElementById('rulesArea');
       const saveRulesBtn = document.getElementById('saveRulesBtn');
       const resetRulesBtn = document.getElementById('resetRulesBtn');
       const historyList = document.getElementById('historyList');
@@ -307,18 +310,9 @@
 
       const STORAGE_KEY = 'voz-a-texto-v1';
       const DEFAULT_RULES = [
-        'nueva linea => \\n',
-        'nueva lÃ­nea => \\n',
-        'nuevo parrafo => \\n\\n',
-        'nuevo pÃ¡rrafo => \\n\\n',
-        'punto y coma => ;',
-        'dos puntos => :',
-        'coma => ,',
-        'punto => .',
-        'signo de interrogacion => ?',
-        'signo de interrogaciÃ³n => ?',
-        'signo de exclamacion => !',
-        'signo de exclamaciÃ³n => !'
+        '# Sin reglas por defecto.',
+        '# Si quieres reglas, usa: palabra => reemplazo',
+        '# Ejemplo: nueva linea => \\n'
       ].join('\n');
 
       let recognition = null;
@@ -413,7 +407,7 @@
           if (!from) continue;
           rules.push({ from, to });
         }
-        // Reglas mÃ¡s largas primero para evitar reemplazos parciales raros
+        // Reglas más largas primero para evitar reemplazos parciales raros
         rules.sort((a, b) => b.from.length - a.from.length);
         return rules;
       }
@@ -430,7 +424,7 @@
           const re = new RegExp(escapeRegExp(rule.from), 'gi');
           out = out.replace(re, rule.to);
         }
-        // Limpieza de espacios antes de puntuaciÃ³n comÃºn
+        // Limpieza de espacios antes de puntuación común
         out = out.replace(/\s+([,.;:!?])/g, '$1');
         return out;
       }
@@ -479,18 +473,18 @@
         r.onerror = function (event) {
           console.warn('Speech error:', event.error);
           if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-            setStatus('Permiso de micrÃ³fono denegado', false);
-            interimText.textContent = 'Permite el acceso al micrÃ³fono en el navegador y vuelve a intentar.';
+            setStatus('Permiso de micrófono denegado', false);
+            interimText.textContent = 'Permite el acceso al micrófono en el navegador y vuelve a intentar.';
             manualStop = true;
           } else if (event.error === 'no-speech') {
-            interimText.textContent = 'No se detectÃ³ voz. Sigue escuchando...';
+            interimText.textContent = 'No se detectó voz. Sigue escuchando...';
           } else if (event.error === 'audio-capture') {
-            setStatus('No se encontrÃ³ micrÃ³fono', false);
-            interimText.textContent = 'No se detectÃ³ un micrÃ³fono. ConÃ©ctalo y vuelve a intentar.';
+            setStatus('No se encontró micrófono', false);
+            interimText.textContent = 'No se detectó un micrófono. Conéctalo y vuelve a intentar.';
             manualStop = true;
           } else if (event.error === 'network') {
             setStatus('Error de red', false);
-            interimText.textContent = 'Hubo un problema de red con el servicio de reconocimiento. Verifica tu conexiÃ³n.';
+            interimText.textContent = 'Hubo un problema de red con el servicio de reconocimiento. Verifica tu conexión.';
           } else if (event.error !== 'aborted') {
             interimText.textContent = 'Error: ' + event.error;
           }
@@ -502,7 +496,7 @@
           toggleBtn.textContent = modeSelect.value === 'hold' ? 'Mantener para hablar' : 'Empezar a escuchar';
           toggleBtn.classList.remove('listening');
           if (!wasManual && !holdActive) {
-            // Algunos navegadores cortan la sesiÃ³n; reiniciamos si el usuario no la detuvo.
+            // Algunos navegadores cortan la sesión; reiniciamos si el usuario no la detuvo.
             try {
               setStatus('Reconectando...', true);
               recognition = buildRecognition();
@@ -528,7 +522,7 @@
         finalText.value += (needsSpace ? ' ' : '') + clean;
         sessionText += (sessionText && needsSpace ? ' ' : '') + clean;
         lastDictation = clean;
-        statLast.textContent = 'Ãšltima dictaciÃ³n: ' + (lastDictation.length > 40 ? lastDictation.slice(0, 40) + 'â€¦' : lastDictation);
+        statLast.textContent = 'Última dictación: ' + (lastDictation.length > 40 ? lastDictation.slice(0, 40) + '…' : lastDictation);
         finalText.scrollTop = finalText.scrollHeight;
         updateStats();
       }
@@ -558,7 +552,12 @@
         const text = sessionText.trim();
         if (!text) return;
         if (saveHistory.checked) addToHistory(text);
-        if (autoCopy.checked) copyText(text, true);
+        if (autoCopy.checked) {
+          copyText(text, true);
+          showToast('Listo: texto copiado al portapapeles');
+        } else {
+          showToast('Listo: dictado procesado');
+        }
         sessionText = '';
       }
 
@@ -595,9 +594,9 @@
       function renderHistory() {
         const state = getState();
         const items = state.history || [];
-        historyCount.textContent = String(items.length);
+        if (historyCount) historyCount.textContent = String(items.length);
         if (!items.length) {
-          historyList.innerHTML = '<div class="empty">No hay dictados guardados todavÃ­a.</div>';
+          historyList.innerHTML = '<div class="empty">No hay dictados guardados todavía.</div>';
           return;
         }
         historyList.innerHTML = items.map(item => {
@@ -606,7 +605,7 @@
           const safe = escapeHtml(item.text);
           return '<div class="history-item">' +
             '<div class="history-top">' +
-              '<div class="history-time">' + escapeHtml(when) + ' Â· ' + escapeHtml(item.lang || '') + '</div>' +
+              '<div class="history-time">' + escapeHtml(when) + ' · ' + escapeHtml(item.lang || '') + '</div>' +
             '</div>' +
             '<div class="history-text">' + safe + '</div>' +
             '<div class="history-actions">' +
@@ -670,28 +669,34 @@
       }
 
       // UI events
+      let suppressNextClick = false;
       toggleBtn.addEventListener('click', function () {
+        if (suppressNextClick) { suppressNextClick = false; return; }
         if (modeSelect.value === 'hold') {
-          // En modo hold, click funciona como toggle tambiÃ©n (accesible)
+          // En modo hold, click tambien funciona como toggle (accesible)
           if (listening) { holdActive = false; stop(); } else { start(); }
           return;
         }
         if (listening) stop(); else start();
       });
 
-      // Hold-to-talk por puntero en el botÃ³n
+      // Hold-to-talk por puntero en el boton
+      let pointerHolding = false;
       function holdStart(e) {
         if (modeSelect.value !== 'hold') return;
         if (e.button !== undefined && e.button !== 0) return;
         e.preventDefault();
+        pointerHolding = true;
         holdActive = true;
         if (!listening) start();
       }
       function holdEnd(e) {
         if (modeSelect.value !== 'hold') return;
-        if (!holdActive) return;
+        if (!pointerHolding) return;
         e.preventDefault();
+        pointerHolding = false;
         holdActive = false;
+        suppressNextClick = true;
         stop();
       }
       toggleBtn.addEventListener('pointerdown', holdStart);
@@ -703,8 +708,8 @@
         copyText(finalText.value, false);
       });
 
-      copyLastBtn.addEventListener('click', function () {
-        if (!lastDictation) { showToast('No hay Ãºltima dictaciÃ³n'); return; }
+      if (copyLastBtn) copyLastBtn.addEventListener('click', function () {
+        if (!lastDictation) { showToast('No hay última dictación'); return; }
         copyText(lastDictation, false);
       });
 
@@ -725,7 +730,7 @@
       });
 
       clearBtn.addEventListener('click', function () {
-        if (finalText.value.trim() && !confirm('Â¿Borrar toda la transcripciÃ³n?')) return;
+        if (finalText.value.trim() && !confirm('¿Borrar toda la transcripción?')) return;
         finalText.value = '';
         interimText.textContent = '';
         updateStats();
@@ -734,7 +739,19 @@
 
       // Atajos de teclado
       let f2Holding = false;
+      let lastAltTap = 0;
+      let altUsedAsModifier = false;
       document.addEventListener('keydown', function (e) {
+        if (e.key === 'Alt') {
+          if (e.repeat) return;
+          // marcamos inicio de pulsacion Alt; el toggle se decide en keyup
+          return;
+        }
+        if (e.altKey || e.ctrlKey || e.metaKey) {
+          // si se usa Alt como modificador (Alt+Tab, etc.), no contar como doble-tap
+          if (e.altKey) altUsedAsModifier = true;
+        }
+
         if (e.ctrlKey && e.code === 'Space') {
           e.preventDefault();
           if (listening) { holdActive = false; stop(); } else { start(); }
@@ -761,6 +778,28 @@
           f2Holding = false;
           holdActive = false;
           stop();
+          return;
+        }
+
+        // Doble toque de Alt para iniciar/detener (cuando la pagina tiene foco)
+        if (e.key === 'Alt') {
+          if (altUsedAsModifier) {
+            altUsedAsModifier = false;
+            lastAltTap = 0;
+            return;
+          }
+          const now = Date.now();
+          if (now - lastAltTap < 450) {
+            lastAltTap = 0;
+            if (listening) { manualStop = true; holdActive = false; stop(); }
+            else { start(); }
+            return;
+          }
+          lastAltTap = now;
+          // si no hay segundo toque, reseteamos la marca de modificador
+          setTimeout(function () { if (Date.now() - lastAltTap >= 450) altUsedAsModifier = false; }, 460);
+        } else if (e.altKey) {
+          altUsedAsModifier = true;
         }
       });
 
@@ -818,8 +857,8 @@
 
       clearHistoryBtn.addEventListener('click', function () {
         const state = getState();
-        if (!(state.history || []).length) { showToast('El historial ya estÃ¡ vacÃ­o'); return; }
-        if (!confirm('Â¿Borrar todo el historial de dictados?')) return;
+        if (!(state.history || []).length) { showToast('El historial ya está vacío'); return; }
+        if (!confirm('¿Borrar todo el historial de dictados?')) return;
         saveState({ history: [] });
         renderHistory();
         showToast('Historial borrado');
